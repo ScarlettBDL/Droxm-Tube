@@ -5,31 +5,83 @@ import com.droxm.tube.auth.Session
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 
-/** Búsqueda y cuenta en la API interna de YouTube. No es oficial: puede cambiar sin aviso. */
+/** Filtros de la búsqueda. Los `params` son los mismos que usa la web. */
+enum class SearchFilter(val label: String, val params: String) {
+    VIDEOS("Todo", "EgIQAQ%3D%3D"),
+    TODAY("Hoy", "EgQIAhAB"),
+    WEEK("Esta semana", "EgQIAxAB"),
+    SHORT("Cortos", "EgQQARgB"),
+    LONG("Largos", "EgQQARgD"),
+    VIEWS("Más vistos", "CAMSAhAB"),
+    CHANNELS("Canales", "EgIQAg%3D%3D"),
+}
+
+/** Búsqueda, recomendaciones y cuenta en la API interna de YouTube. No es oficial: puede cambiar sin aviso. */
 object YouTube {
     private const val ORIGIN = "https://www.youtube.com"
 
-    /** Filtro "solo videos" de la búsqueda. */
-    private const val ONLY_VIDEOS = "EgIQAQ%3D%3D"
+    /** Pestaña "Videos" de un canal, de los más nuevos a los más viejos. */
+    private const val CHANNEL_VIDEOS = "EgZ2aWRlb3PyBgQKAjoA"
 
-    suspend fun search(query: String, session: Session?): SearchPage = withContext(Dispatchers.IO) {
-        SearchParser.parse(request("search", session) { put("query", query).put("params", ONLY_VIDEOS) })
+    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
+
+    suspend fun search(query: String, filter: SearchFilter, session: Session?): Page = io {
+        SearchParser.parse(request("search", session) { put("query", query).put("params", filter.params) })
     }
 
-    suspend fun more(continuation: String, session: Session?): SearchPage = withContext(Dispatchers.IO) {
-        SearchParser.parse(request("search", session) { put("continuation", continuation) })
+    /** Inicio personalizado con cuenta; sin cuenta, lo que YouTube muestre o tendencias. */
+    suspend fun home(session: Session?): Page = io {
+        val page = SearchParser.parse(request("browse", session) { put("browseId", "FEwhat_to_watch") })
+        if (page.videos.isNotEmpty()) page
+        else SearchParser.parse(
+            request("search", session) { put("query", "tendencias").put("params", SearchFilter.TODAY.params) }
+        )
+    }
+
+    suspend fun related(videoId: String, session: Session?): Page = io {
+        SearchParser.parse(request("next", session) { put("videoId", videoId) }, within = "secondaryResults")
+    }
+
+    suspend fun channel(id: String, session: Session?): Page = io {
+        val root = request("browse", session) { put("browseId", id).put("params", CHANNEL_VIDEOS) }
+        val (name, avatar) = SearchParser.header(root)
+        SearchParser.parse(root).copy(title = name, avatar = avatar)
+    }
+
+    /** Siguiente página de [path] (`search`, `browse` o `next`). */
+    suspend fun more(path: String, token: String, session: Session?): Page = io {
+        SearchParser.parse(request(path, session) { put("continuation", token) })
+    }
+
+    /** Canales a los que sigue la cuenta de Google. */
+    suspend fun accountChannels(session: Session): List<Channel> = io {
+        val page = SearchParser.parse(request("browse", session) { put("browseId", "FEchannels") })
+        page.channels
+    }
+
+    suspend fun suggestions(query: String): List<String> = io {
+        val url = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=" +
+            Locale.getDefault().language.ifEmpty { "es" } + "&q=" + URLEncoder.encode(query, "UTF-8")
+        Http.client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            val list = JSONArray(response.body?.string().orEmpty()).getJSONArray(1)
+            List(list.length()) { list.getString(it) }
+        }
     }
 
     /** Sirve para comprobar que la sesión funciona antes de guardarla. */
-    suspend fun accountName(session: Session): String = withContext(Dispatchers.IO) {
+    suspend fun accountName(session: Session): String = io {
         val response = JSONObject(post("account/account_menu", baseBody(session), session))
         SearchParser.accountName(response) ?: throw IOException("YouTube no reconoció la sesión")
     }

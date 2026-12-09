@@ -1,0 +1,34 @@
+package com.droxm.tube.data
+
+data class Video(
+    val id: String,
+    val title: String,
+    val channel: String = "",
+    val channelId: String? = null,
+    val channelAvatar: String? = null,
+    /** "12:34"; vacío en los directos. */
+    val duration: String = "",
+    /** Vistas y antigüedad, ya formateadas. */
+    val details: String = "",
+    val thumbnail: String? = null,
+    /** Fecha de publicación en milisegundos, solo cuando se conoce. */
+    val published: Long = 0L,
+) {
+    val channelRef: Channel? get() = channelId?.let { Channel(it, channel, channelAvatar) }
+}
+
+data class Channel(
+    val id: String,
+    val name: String,
+    val avatar: String? = null,
+    val info: String = "",
+)
+
+data class Page(
+    val videos: List<Video> = emptyList(),
+    val channels: List<Channel> = emptyList(),
+    val continuation: String? = null,
+    /** Nombre y foto del canal, cuando la página es la de un canal. */
+    val title: String? = null,
+    val avatar: String? = null,
+)

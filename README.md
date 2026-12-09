@@ -5,18 +5,20 @@ No es oficial: usa la API interna de YouTube, que puede cambiar sin aviso.
 
 ## Funciones
 
-- Búsqueda de videos.
-- Reproductor con selector de calidad y velocidad, pantalla completa y segundo plano.
-- Cola de reproducción y mini reproductor.
-- Inicio de sesión con la cuenta de Google (WebView).
-- Registro de reproducción para diagnosticar fallos.
+- **Inicio** con recomendaciones (personalizadas si iniciás sesión) y fichas por tema.
+- **Buscador** con sugerencias, historial de búsquedas y filtros (hoy, esta semana, cortos, largos, más vistos, canales).
+- **Canales**: página de cada canal, seguir y dejar de seguir, y una pestaña de **Suscripciones** con las novedades de los canales seguidos (por RSS, sin cuenta). Con sesión se pueden importar las suscripciones de la cuenta.
+- **Biblioteca**: Ver más tarde e historial, guardados en el equipo.
+- **Reproductor** con controles propios: doble toque para saltar 5/10/15/30 s, mantener apretado para 2x, barra de progreso, pantalla completa, ventana flotante (PiP) y segundo plano con notificación.
+- **Velocidad** de 0.25x a 3x (chips y deslizador), calidad por resolución, repetir, temporizador de apagado y reproducción automática del siguiente relacionado.
+- **Cola** de reproducción y videos relacionados debajo del video.
+- Inicio de sesión con la cuenta de Google (WebView) y registro de reproducción para diagnosticar fallos.
 
 ## Pendiente
 
-- Playlists y "Ver más tarde" de la cuenta.
-- Inicio, canales y comentarios.
+- Playlists de la cuenta y comentarios.
 - Descarga de videos.
-- Picture-in-picture.
+- Retomar un video donde quedó.
 
 ## Compilar
 

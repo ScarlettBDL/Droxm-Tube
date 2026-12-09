@@ -13,37 +13,62 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.droxm.tube.auth.AuthStore
 import com.droxm.tube.auth.Session
+import com.droxm.tube.data.Channel
+import com.droxm.tube.data.Feed
+import com.droxm.tube.data.Feeds
+import com.droxm.tube.data.Library
 import com.droxm.tube.data.PlayLog
+import com.droxm.tube.data.SearchFilter
 import com.droxm.tube.data.StreamResolver
 import com.droxm.tube.data.Video
 import com.droxm.tube.data.YouTube
+import com.droxm.tube.data.attempt
 import com.droxm.tube.playback.PlaybackService
 import com.droxm.tube.playback.StreamUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-data class SearchState(
-    val videos: List<Video> = emptyList(),
-    val continuation: String? = null,
-    val loading: Boolean = false,
-    val error: String? = null,
-    val searched: Boolean = false,
+/** Temas de las fichas del inicio; "Todo" es la lista recomendada. */
+val TOPICS = listOf(
+    "Todo", "Música", "Videojuegos", "Noticias", "Tecnología", "Cocina", "Deportes", "Películas", "Podcasts", "Aprender",
 )
 
-data class PlayerState(
-    val queue: List<MediaItem> = emptyList(),
-    val index: Int = 0,
-    val playing: Boolean = false,
+data class Settings(
+    val autoplay: Boolean = true,
+    val keepSpeed: Boolean = true,
     val speed: Float = 1f,
     val quality: Int = 720,
+    val skipSeconds: Int = 10,
+)
+
+data class SubsState(
+    val videos: List<Video> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+data class ChannelView(val channel: Channel, val feed: Feed)
+
+data class PlayerState(
+    val queue: List<Video> = emptyList(),
+    val index: Int = 0,
+    val playing: Boolean = false,
+    val buffering: Boolean = false,
+    val speed: Float = 1f,
     val heights: List<Int> = emptyList(),
+    val repeat: Boolean = false,
+    val hasNext: Boolean = false,
+    val hasPrevious: Boolean = false,
     val error: String? = null,
 ) {
-    val current: MediaItem? get() = queue.getOrNull(index)
+    val current: Video? get() = queue.getOrNull(index)
 }
 
 data class AccountState(
@@ -54,32 +79,100 @@ data class AccountState(
 )
 
 class TubeViewModel(app: Application) : AndroidViewModel(app) {
+    val library = Library(app)
     private val auth = AuthStore(app)
-    private val prefs = app.getSharedPreferences("player", Context.MODE_PRIVATE)
+    private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    private val _search = MutableStateFlow(SearchState())
-    val search = _search.asStateFlow()
-    private val _player = MutableStateFlow(PlayerState(quality = prefs.getInt("quality", 720)))
-    val player = _player.asStateFlow()
+    /** Datos de cada video que pasó por la app: la cola solo guarda el id. */
+    private val known = HashMap<String, Video>()
+
+    private val _settings = MutableStateFlow(
+        Settings(
+            autoplay = prefs.getBoolean("autoplay", true),
+            keepSpeed = prefs.getBoolean("keepSpeed", true),
+            speed = prefs.getFloat("speed", 1f),
+            quality = prefs.getInt("quality", 720),
+            skipSeconds = prefs.getInt("skip", 10),
+        )
+    )
+    val settings: StateFlow<Settings> = _settings.asStateFlow()
+
     private val _account = MutableStateFlow(AccountState(auth.load()))
-    val account = _account.asStateFlow()
-    private val _expanded = MutableStateFlow(false)
-    val expanded = _expanded.asStateFlow()
+    val account: StateFlow<AccountState> = _account.asStateFlow()
 
-    private var searchJob: Job? = null
+    private val _expanded = MutableStateFlow(false)
+    val expanded: StateFlow<Boolean> = _expanded.asStateFlow()
+
+    private val _pip = MutableStateFlow(false)
+    val pip: StateFlow<Boolean> = _pip.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _player = MutableStateFlow(PlayerState())
+    val player: StateFlow<PlayerState> = _player.asStateFlow()
 
     private val _controller = MutableStateFlow<MediaController?>(null)
-    val controller = _controller.asStateFlow()
+    val controller: StateFlow<MediaController?> = _controller.asStateFlow()
+
+    // Inicio
+    private val _chip = MutableStateFlow(0)
+    val chip: StateFlow<Int> = _chip.asStateFlow()
+    private val _home = MutableStateFlow(homeFeed(0))
+    val home: StateFlow<Feed> = _home.asStateFlow()
+
+    // Búsqueda
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query.asStateFlow()
+    private val _filter = MutableStateFlow(SearchFilter.VIDEOS)
+    val filter: StateFlow<SearchFilter> = _filter.asStateFlow()
+    private val _searchFeed = MutableStateFlow<Feed?>(null)
+    val searchFeed: StateFlow<Feed?> = _searchFeed.asStateFlow()
+    private val _suggestions = MutableStateFlow<List<String>>(emptyList())
+    val suggestions: StateFlow<List<String>> = _suggestions.asStateFlow()
+    private var suggestJob: Job? = null
+
+    // Canal abierto, suscripciones y relacionados
+    private val _channel = MutableStateFlow<ChannelView?>(null)
+    val channel: StateFlow<ChannelView?> = _channel.asStateFlow()
+    private val _subs = MutableStateFlow(SubsState())
+    val subs: StateFlow<SubsState> = _subs.asStateFlow()
+    private var subsJob: Job? = null
+    private val _related = MutableStateFlow<Feed?>(null)
+    val related: StateFlow<Feed?> = _related.asStateFlow()
+
+    // Temporizador de apagado
+    private val _sleepEnd = MutableStateFlow<Long?>(null)
+    val sleepEnd: StateFlow<Long?> = _sleepEnd.asStateFlow()
+    private var sleepJob: Job? = null
+
+    private var lastId: String? = null
+    private var beforeBoost = 1f
+
     private val future = MediaController.Builder(
         app, SessionToken(app, ComponentName(app, PlaybackService::class.java)),
     ).buildAsync()
 
     init {
         StreamResolver.session = _account.value.session
+        _home.value.start()
+        viewModelScope.launch {
+            // Con cada cambio en los canales seguidos se rearma el feed, sin repetir pedidos seguidos.
+            library.follows.collectLatest {
+                delay(500)
+                refreshSubs()
+            }
+        }
         future.addListener({
             val c = runCatching { future.get() }.getOrNull() ?: return@addListener
+            if (_settings.value.keepSpeed) c.setPlaybackSpeed(_settings.value.speed)
             c.addListener(object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) = sync(player)
+
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_ENDED) autoNext()
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     _player.update { it.copy(error = error.cause?.message ?: "No se pudo reproducir") }
                 }
@@ -89,69 +182,247 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         }, ContextCompat.getMainExecutor(app))
     }
 
+    private fun session() = _account.value.session
+
+    // ---------------------------------------------------------------- Inicio
+
+    private fun homeFeed(chip: Int) = Feed(
+        viewModelScope,
+        first = {
+            if (chip == 0) YouTube.home(session())
+            else YouTube.search(TOPICS[chip], SearchFilter.VIDEOS, session())
+        },
+        next = { YouTube.more(if (chip == 0) "browse" else "search", it, session()) },
+    )
+
+    fun selectChip(index: Int) {
+        if (index == _chip.value) return
+        _chip.value = index
+        _home.value = homeFeed(index).also { it.start() }
+    }
+
+    private fun resetHome() {
+        _home.value = homeFeed(_chip.value).also { it.start() }
+    }
+
+    // -------------------------------------------------------------- Búsqueda
+
+    fun onQuery(text: String) {
+        _query.value = text
+        suggestJob?.cancel()
+        if (text.isBlank()) {
+            _suggestions.value = emptyList()
+            return
+        }
+        suggestJob = viewModelScope.launch {
+            delay(180)
+            _suggestions.value = attempt(emptyList()) { YouTube.suggestions(text.trim()) }
+        }
+    }
+
+    fun submitSearch(text: String = _query.value) {
+        val q = text.trim()
+        if (q.isEmpty()) return
+        _query.value = q
+        _suggestions.value = emptyList()
+        library.addSearch(q)
+        val filter = _filter.value
+        _searchFeed.value = Feed(
+            viewModelScope,
+            first = { YouTube.search(q, filter, session()) },
+            next = { YouTube.more("search", it, session()) },
+        ).also { it.start() }
+    }
+
+    fun setFilter(filter: SearchFilter) {
+        _filter.value = filter
+        if (_searchFeed.value != null) submitSearch()
+    }
+
+    // ---------------------------------------------------------------- Canales
+
+    private fun Video.of(channel: Channel) = copy(
+        channel = channel.name.ifBlank { this.channel },
+        channelId = channelId ?: channel.id,
+        channelAvatar = channelAvatar ?: channel.avatar,
+    )
+
+    fun openChannel(channel: Channel) {
+        _expanded.value = false
+        _channel.value = ChannelView(
+            channel,
+            Feed(
+                viewModelScope,
+                first = { YouTube.channel(channel.id, session()).let { p -> p.copy(videos = p.videos.map { it.of(channel) }) } },
+                next = { YouTube.more("browse", it, session()).let { p -> p.copy(videos = p.videos.map { it.of(channel) }) } },
+            ).also { it.start() },
+        )
+    }
+
+    fun closeChannel() {
+        _channel.value = null
+    }
+
+    fun toggleFollow(channel: Channel) {
+        val on = library.toggleFollow(channel)
+        _message.value = if (on) "Seguís a ${channel.name}" else "Dejaste de seguir a ${channel.name}"
+    }
+
+    fun refreshSubs() {
+        subsJob?.cancel()
+        val follows = library.follows.value
+        if (follows.isEmpty()) {
+            _subs.value = SubsState()
+            return
+        }
+        _subs.update { it.copy(loading = true, error = null) }
+        subsJob = viewModelScope.launch {
+            try {
+                _subs.value = SubsState(Feeds.subscriptions(follows))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                PlayLog.w("suscripciones", "${e.javaClass.simpleName}: ${e.message}")
+                _subs.value = SubsState(error = "No se pudieron cargar las novedades")
+            }
+        }
+    }
+
+    /** Sigue los canales a los que la cuenta de Google ya está suscripta. */
+    fun importSubscriptions() {
+        val active = session()
+        if (active == null) {
+            _message.value = "Iniciá sesión para importar tus suscripciones"
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val channels = YouTube.accountChannels(active)
+                if (channels.isEmpty()) {
+                    _message.value = "No se encontraron suscripciones en la cuenta"
+                } else {
+                    library.follow(channels)
+                    _message.value = "Importados ${channels.size} canales"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                PlayLog.w("importar", "${e.javaClass.simpleName}: ${e.message}")
+                _message.value = "No se pudieron importar las suscripciones"
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ Biblioteca
+
+    fun toggleLater(video: Video) {
+        known[video.id] = video
+        val saved = library.toggleLater(video)
+        _message.value = if (saved) "Guardado en Ver más tarde" else "Quitado de Ver más tarde"
+    }
+
+    fun clearMessage() {
+        _message.value = null
+    }
+
+    // ----------------------------------------------------------- Reproducción
+
+    private fun videoOf(item: MediaItem): Video = known[item.mediaId] ?: Video(
+        id = item.mediaId,
+        title = item.mediaMetadata.title?.toString().orEmpty(),
+        channel = item.mediaMetadata.artist?.toString().orEmpty(),
+        thumbnail = item.mediaMetadata.artworkUri?.toString(),
+    )
+
     private fun sync(player: Player) {
-        val queue = List(player.mediaItemCount) { player.getMediaItemAt(it) }
+        val queue = List(player.mediaItemCount) { videoOf(player.getMediaItemAt(it)) }
+        val currentId = player.currentMediaItem?.mediaId
         _player.update {
             it.copy(
                 queue = queue,
                 index = player.currentMediaItemIndex,
                 playing = player.isPlaying,
+                buffering = player.playbackState == Player.STATE_BUFFERING,
                 speed = player.playbackParameters.speed,
-                heights = StreamResolver.heightsFor(player.currentMediaItem?.mediaId.orEmpty()),
-                error = if (player.playerError == null) null else it.error,
+                heights = StreamResolver.heightsFor(currentId.orEmpty()),
+                repeat = player.repeatMode == Player.REPEAT_MODE_ONE,
+                hasNext = player.hasNextMediaItem(),
+                hasPrevious = player.hasPreviousMediaItem(),
+                error = if (player.isPlaying) null else it.error,
             )
         }
-    }
-
-    fun search(query: String) {
-        if (query.isBlank()) return
-        searchJob?.cancel()
-        _search.value = SearchState(loading = true, searched = true)
-        searchJob = viewModelScope.launch {
-            load { YouTube.search(query.trim(), _account.value.session) }
+        if (currentId == null) {
+            lastId = null
+        } else if (currentId != lastId) {
+            lastId = currentId
+            onCurrent(currentId)
         }
     }
 
-    fun loadMore() {
-        val state = _search.value
-        val token = state.continuation ?: return
-        if (state.loading || state.error != null) return
-        _search.value = state.copy(loading = true)
-        searchJob = viewModelScope.launch {
-            load { YouTube.more(token, _account.value.session) }
-        }
+    /** Cambió el video en reproducción: va al historial y se piden los relacionados. */
+    private fun onCurrent(id: String) {
+        known[id]?.let(library::addHistory)
+        _related.value = Feed(
+            viewModelScope,
+            first = { YouTube.related(id, session()).let { p -> p.copy(videos = p.videos.filter { it.id != id }) } },
+            next = { YouTube.more("next", it, session()).let { p -> p.copy(videos = p.videos.filter { it.id != id }) } },
+        ).also { it.start() }
     }
 
-    private suspend fun load(fetch: suspend () -> com.droxm.tube.data.SearchPage) {
-        try {
-            val page = fetch()
-            _search.update {
-                it.copy(
-                    videos = (it.videos + page.videos).distinctBy(Video::id),
-                    continuation = page.continuation,
-                    loading = false,
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            PlayLog.w("búsqueda", "${e.javaClass.simpleName}: ${e.message}")
-            _search.update { it.copy(loading = false, error = "No se pudo buscar: ${e.message}") }
-        }
-    }
-
-    fun play(video: Video) {
+    /** Terminó el último video de la cola: sigue con el primer relacionado si está activada la reproducción automática. */
+    private fun autoNext() {
         val c = _controller.value ?: return
-        c.setMediaItem(StreamUri.item(video, _player.value.quality))
+        if (!_settings.value.autoplay || c.hasNextMediaItem() || c.repeatMode != Player.REPEAT_MODE_OFF) return
+        val currentId = c.currentMediaItem?.mediaId
+        val next = _related.value?.state?.value?.videos?.firstOrNull { it.id != currentId } ?: return
+        known[next.id] = next
+        c.addMediaItem(StreamUri.item(next, _settings.value.quality))
+        c.seekTo(c.mediaItemCount - 1, 0)
+        c.prepare()
+        c.play()
+    }
+
+    /** Reproduce [video]. Con [keepQueue] entra después del actual en vez de reemplazar la cola. */
+    fun play(video: Video, keepQueue: Boolean = false) {
+        val c = _controller.value ?: return
+        known[video.id] = video
+        val item = StreamUri.item(video, _settings.value.quality)
+        if (keepQueue && c.mediaItemCount > 0) {
+            val at = c.currentMediaItemIndex + 1
+            c.addMediaItem(at, item)
+            c.seekTo(at, 0)
+        } else {
+            c.setMediaItem(item)
+        }
         c.prepare()
         c.play()
         _expanded.value = true
     }
 
+    fun playNext(video: Video) {
+        val c = _controller.value ?: return
+        if (c.mediaItemCount == 0) return play(video)
+        known[video.id] = video
+        c.addMediaItem(c.currentMediaItemIndex + 1, StreamUri.item(video, _settings.value.quality))
+        _message.value = "Se reproduce a continuación"
+    }
+
     fun enqueue(video: Video) {
         val c = _controller.value ?: return
         if (c.mediaItemCount == 0) return play(video)
-        c.addMediaItem(StreamUri.item(video, _player.value.quality))
+        known[video.id] = video
+        c.addMediaItem(StreamUri.item(video, _settings.value.quality))
+        _message.value = "Agregado a la cola"
+    }
+
+    fun playAll(videos: List<Video>) {
+        val c = _controller.value ?: return
+        if (videos.isEmpty()) return
+        videos.forEach { known[it.id] = it }
+        c.setMediaItems(videos.map { StreamUri.item(it, _settings.value.quality) }, 0, 0)
+        c.prepare()
+        c.play()
+        _expanded.value = true
     }
 
     fun jumpTo(index: Int) {
@@ -165,12 +436,34 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         _controller.value?.removeMediaItem(index)
     }
 
+    /** Quita lo que viene después del video actual. */
+    fun clearUpcoming() {
+        val c = _controller.value ?: return
+        c.removeMediaItems(c.currentMediaItemIndex + 1, c.mediaItemCount)
+    }
+
     fun togglePlay() {
         val c = _controller.value ?: return
-        if (c.isPlaying) c.pause() else {
+        if (c.isPlaying) {
+            c.pause()
+        } else {
             c.prepare()
             c.play()
         }
+    }
+
+    fun next() {
+        _controller.value?.seekToNextMediaItem()
+    }
+
+    fun previous() {
+        _controller.value?.seekToPreviousMediaItem()
+    }
+
+    fun seekBy(ms: Long) {
+        val c = _controller.value ?: return
+        val end = c.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        c.seekTo((c.currentPosition + ms).coerceIn(0L, end))
     }
 
     fun stop() {
@@ -179,26 +472,77 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
             clearMediaItems()
         }
         _expanded.value = false
+        _related.value = null
+        lastId = null
     }
 
     fun setSpeed(speed: Float) {
         _controller.value?.setPlaybackSpeed(speed)
+        if (_settings.value.keepSpeed) update { it.copy(speed = speed) }
+    }
+
+    /** Mantener apretado acelera a 2x; al soltar vuelve a la velocidad de antes. */
+    fun boost(on: Boolean) {
+        val c = _controller.value ?: return
+        if (on) {
+            beforeBoost = c.playbackParameters.speed
+            c.setPlaybackSpeed(2f)
+        } else {
+            c.setPlaybackSpeed(beforeBoost)
+        }
+    }
+
+    fun setRepeat(on: Boolean) {
+        _controller.value?.repeatMode = if (on) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
     /** Rearma la cola con la calidad nueva y sigue desde el mismo punto. */
     fun setQuality(quality: Int) {
+        update { it.copy(quality = quality) }
         val c = _controller.value ?: return
-        prefs.edit().putInt("quality", quality).apply()
-        _player.update { it.copy(quality = quality) }
         if (c.mediaItemCount == 0) return
         val items = List(c.mediaItemCount) { StreamUri.withQuality(c.getMediaItemAt(it), quality) }
         c.setMediaItems(items, c.currentMediaItemIndex, c.currentPosition)
         c.prepare()
     }
 
+    fun update(transform: (Settings) -> Settings) {
+        val s = transform(_settings.value)
+        _settings.value = s
+        prefs.edit()
+            .putBoolean("autoplay", s.autoplay).putBoolean("keepSpeed", s.keepSpeed)
+            .putFloat("speed", s.speed).putInt("quality", s.quality).putInt("skip", s.skipSeconds)
+            .apply()
+    }
+
+    /** Pausa la reproducción dentro de [minutes] minutos; 0 la desactiva. */
+    fun setSleep(minutes: Int) {
+        sleepJob?.cancel()
+        if (minutes <= 0) {
+            _sleepEnd.value = null
+            return
+        }
+        _sleepEnd.value = System.currentTimeMillis() + minutes * 60_000L
+        sleepJob = viewModelScope.launch {
+            delay(minutes * 60_000L)
+            _controller.value?.pause()
+            _sleepEnd.value = null
+            _message.value = "Temporizador: reproducción en pausa"
+        }
+    }
+
     fun setExpanded(value: Boolean) {
         _expanded.value = value
     }
+
+    fun setPip(value: Boolean) {
+        _pip.value = value
+    }
+
+    /** Si al salir de la app conviene seguir viendo en una ventana flotante. */
+    fun shouldPip(): Boolean = _expanded.value && _player.value.playing
+
+    // ---------------------------------------------------------------- Cuenta
 
     fun openLogin() {
         _account.update { it.copy(loginOpen = true, error = null) }
@@ -217,6 +561,7 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
                 StreamResolver.session = named
                 StreamResolver.forget()
                 _account.value = AccountState(named)
+                resetHome()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -230,6 +575,7 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         StreamResolver.session = null
         StreamResolver.forget()
         _account.value = AccountState()
+        resetHome()
     }
 
     override fun onCleared() {
