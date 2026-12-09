@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><meta charset="utf-8"></head><body><script>
+// Corre el solver de yt-dlp (yt-dlp/ejs 0.9.0) dentro de un Worker: el código preparado del
+// reproductor asigna `location`, y en la página principal eso la haría navegar.
+(function () {
+  var SHIM = 'function require(name){var r=(lib.lib||lib)[name];if(!r)throw "falta "+name;return r;}';
+  var HANDLER = [
+    'var prepared={};',
+    'onmessage=function(e){var m=e.data;try{',
+    ' if(m.op==="prepare"){',
+    '  var out=jsc.default({type:"player",player:m.data,requests:[],output_preprocessed:true});',
+    '  prepared={};prepared[m.key]=out.preprocessed_player;',
+    '  postMessage({id:m.id,value:"ok"});',
+    ' }else{',
+    '  if(!prepared[m.key])throw "reproductor sin preparar";',
+    '  var res=jsc.default({type:"preprocessed",preprocessed_player:prepared[m.key],requests:JSON.parse(m.data)});',
+    '  postMessage({id:m.id,value:JSON.stringify(res.responses)});',
+    ' }',
+    '}catch(err){postMessage({id:m.id,error:String((err&&err.message)||err).slice(0,300)});}};'
+  ].join('\n');
+  var source = [Android.asset('lib.min.js'), SHIM, Android.asset('core.min.js'), HANDLER].join('\n;\n');
+  var worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+  var last = null;
+  worker.onmessage = function (e) {
+    Android.done(e.data.id, e.data.value || null, e.data.error || null);
+  };
+  worker.onerror = function (e) {
+    if (last) Android.done(last, null, String(e.message || 'fallo del worker'));
+  };
+  window.__run = function (id, op, key, data) {
+    last = id;
+    worker.postMessage({ id: id, op: op, key: key, data: op === 'prepare' ? Android.player() : data });
+  };
+})();
+</script></body></html>

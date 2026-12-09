@@ -1,0 +1,94 @@
+<!doctype html>
+<html><head><meta charset="utf-8"></head><body><script>
+(function () {
+  var API_KEY = 'AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw';
+  var REQUEST_KEY = 'O43z0dpjhgX20SCx4KAo';
+  var BASE = 'https://www.youtube.com/api/jnn/v1/';
+  var HEADERS = {
+    'Content-Type': 'application/json+protobuf',
+    'X-Goog-Api-Key': API_KEY,
+    'X-User-Agent': 'grpc-web-javascript/0.1'
+  };
+  var S = { fns: {}, webPo: [], minter: null };
+
+  function b64ToBytes(s) {
+    s = String(s).replace(/-/g, '+').replace(/_/g, '/').replace(/\./g, '=');
+    while (s.length % 4) s += '=';
+    var bin = atob(s), u = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  }
+  function bytesToB64(u) {
+    var s = '';
+    for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_');
+  }
+  function descramble(scrambled) {
+    var buf = b64ToBytes(scrambled);
+    return new TextDecoder().decode(buf.map(function (b) { return b + 97; }));
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  async function post(name, body) {
+    var r = await fetch(BASE + name, { method: 'POST', headers: HEADERS, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(name + ' HTTP ' + r.status);
+    return JSON.parse(await r.text());
+  }
+
+  var ops = {
+    // Pide el desafío, corre BotGuard y deja listo el generador. Devuelve la vida del token en segundos.
+    init: async function () {
+      var raw = await post('Create', [REQUEST_KEY]);
+      var data = [];
+      if (raw.length > 1 && typeof raw[1] === 'string') data = JSON.parse(descramble(raw[1]) || '[]');
+      else if (raw.length && typeof raw[0] === 'object') data = raw[0];
+      var program = data[4], globalName = data[5];
+      var script = Array.isArray(data[1]) ? data[1].find(function (v) { return v && typeof v === 'string'; }) : null;
+      var url = Array.isArray(data[2]) ? data[2].find(function (v) { return v && typeof v === 'string'; }) : null;
+      if (!script && url) {
+        var ur = await fetch(url.indexOf('//') === 0 ? 'https:' + url : url);
+        script = await ur.text();
+      }
+      if (!script || !program || !globalName) throw new Error('desafio incompleto');
+      var tag = document.createElement('script');
+      tag.textContent = script;
+      document.head.appendChild(tag);
+      var vm = window[globalName];
+      if (!vm || !vm.a) throw new Error('BotGuard no cargo');
+      S.fns = {};
+      await vm.a(program, function (snapshot, shutdown, passEvent, checkCamera) {
+        S.fns.snapshot = snapshot;
+      }, true, undefined, function () {}, [[], []])[0];
+      for (var i = 0; i < 50 && !S.fns.snapshot; i++) await sleep(100);
+      if (!S.fns.snapshot) throw new Error('sin funcion de snapshot');
+
+      S.webPo = [];
+      var response = await new Promise(function (resolve, reject) {
+        var timer = setTimeout(function () { reject(new Error('snapshot sin respuesta')); }, 15000);
+        S.fns.snapshot(function (r) { clearTimeout(timer); resolve(r); }, [undefined, undefined, S.webPo, undefined]);
+      });
+      var it = await post('GenerateIT', [REQUEST_KEY, response]);
+      if (!it || typeof it[0] !== 'string') throw new Error('sin token de integridad');
+      if (typeof S.webPo[0] !== 'function') throw new Error('sin minter');
+      S.minter = await S.webPo[0](b64ToBytes(it[0]));
+      if (typeof S.minter !== 'function') throw new Error('minter invalido');
+      return String(it[1] || 3600);
+    },
+    mint: async function (identifier) {
+      if (!S.minter) throw new Error('sin sesion');
+      var out = await S.minter(new TextEncoder().encode(identifier));
+      if (!out || !out.length) throw new Error('token vacio');
+      return bytesToB64(Uint8Array.from(out));
+    }
+  };
+
+  window.__run = async function (id, op, arg) {
+    try {
+      var v = await ops[op](arg);
+      Android.done(id, String(v), null);
+    } catch (e) {
+      Android.done(id, null, String((e && e.message) || e));
+    }
+  };
+})();
+</script></body></html>
