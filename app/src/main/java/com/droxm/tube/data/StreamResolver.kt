@@ -38,7 +38,18 @@ data class Media(
 }
 
 /** Todo lo reproducible de un video: una pista por resolución y el mejor audio. */
-data class Streams(val videos: List<Media>, val audio: Media) {
+data class Streams(
+    val videos: List<Media>,
+    val audio: Media,
+    /** El mejor audio AAC en MP4: lo que se puede guardar o unir a un MP4 en cualquier equipo. */
+    val audioM4a: Media? = null,
+    /** Video con audio ya unidos (itag 18, 360p): último recurso para descargar. */
+    val muxed: Media? = null,
+) {
+    /** El mejor video H.264 que no pase de [wanted]: es lo que MediaMuxer guarda en un MP4 sin problemas. */
+    fun h264(wanted: Int): Media? =
+        videos.filter { "avc1" in it.mimeType && it.height <= wanted }.maxByOrNull { it.height }
+
     val heights: List<Int> get() = videos.map { it.height }.sortedDescending()
 
     /** La resolución más alta que no pase de [wanted]; si todas pasan, la más baja. */
@@ -390,7 +401,13 @@ object StreamResolver {
         if (audio == null) audio = fallback
         if (videos.isEmpty() || audio == null) return null
 
-        val picked = videos + audio
+        // El AAC en MP4 y el itag 18 solo sirven para descargar, pero se descifran junto con el resto.
+        val m4a = original.filter { mime(it).startsWith("audio/mp4") }.maxByOrNull(::bitrate)
+        val extras = listOfNotNull(
+            m4a?.takeIf { it !== audio },
+            fallback?.takeIf { f -> f !== audio && videos.none { it === f } },
+        )
+        val picked = videos + audio + extras
         val urls = if (client.origin != null) {
             Solver.urls(playerFor(client), picked)
         } else {
@@ -414,12 +431,19 @@ object StreamResolver {
         val solvedVideos = videos.zip(urls).mapNotNull { (format, url) ->
             url?.let { media(format, it, quality(format)) }
         }
-        val solvedAudio = urls.last()?.let { media(audio, it, 0) }
+        fun urlOf(format: JSONObject?): String? = format?.let { f ->
+            picked.indexOf(f).takeIf { it >= 0 }?.let { urls.getOrNull(it) }
+        }
+        val solvedAudio = urlOf(audio)?.let { media(audio, it, 0) }
+        val solvedM4a = m4a?.let { f -> urlOf(f)?.let { media(f, it, 0) } }
+        val solvedMuxed = fallback?.let { f ->
+            urlOf(f)?.let { media(f, it, quality(f).takeIf { h -> h > 0 } ?: 360) }
+        }
         if (solvedVideos.isEmpty() || solvedAudio == null) {
             PlayLog.w("resolve", "$videoId ${client.name}: sin URLs directas sabr=${data.has("serverAbrStreamingUrl")}")
             return null
         }
-        return Streams(solvedVideos, solvedAudio)
+        return Streams(solvedVideos, solvedAudio, solvedM4a, solvedMuxed)
     }
 
     private fun playerFor(client: Client) = if (client === TV) Solver.TV_PLAYER else Solver.WEB_PLAYER

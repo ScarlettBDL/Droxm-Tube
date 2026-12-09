@@ -3,6 +3,7 @@ package com.droxm.tube
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -23,9 +24,13 @@ import com.droxm.tube.data.StreamResolver
 import com.droxm.tube.data.Video
 import com.droxm.tube.data.YouTube
 import com.droxm.tube.data.attempt
+import com.droxm.tube.download.DownloadJob
+import com.droxm.tube.download.Downloads
+import com.droxm.tube.download.SavedDownload
 import com.droxm.tube.playback.PlaybackService
 import com.droxm.tube.playback.StreamUri
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -153,7 +158,12 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         app, SessionToken(app, ComponentName(app, PlaybackService::class.java)),
     ).buildAsync()
 
+    private val _downloadTarget = MutableStateFlow<Video?>(null)
+    val downloadTarget: StateFlow<Video?> = _downloadTarget.asStateFlow()
+
     init {
+        Downloads.init(app)
+        viewModelScope.launch { Downloads.events.collect { _message.value = it } }
         StreamResolver.session = _account.value.session
         _home.value.start()
         viewModelScope.launch {
@@ -397,6 +407,48 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         c.prepare()
         c.play()
         _expanded.value = true
+    }
+
+    fun askDownload(video: Video) {
+        known[video.id] = video
+        _downloadTarget.value = video
+    }
+
+    fun dismissDownload() {
+        _downloadTarget.value = null
+    }
+
+    fun download(video: Video, quality: Int, audioOnly: Boolean) {
+        known[video.id] = video
+        _downloadTarget.value = null
+        val queued = Downloads.enqueue(getApplication<Application>(), DownloadJob(video, quality, audioOnly))
+        if (queued) _message.value = "Descarga en cola"
+    }
+
+    fun cancelDownload(key: String) = Downloads.cancel(key)
+
+    fun dismissFailed(key: String) = Downloads.dismiss(key)
+
+    fun retryDownload(job: DownloadJob) {
+        Downloads.dismiss(job.key)
+        Downloads.enqueue(getApplication<Application>(), job)
+    }
+
+    fun playDownload(saved: SavedDownload) {
+        val c = _controller.value ?: return
+        known[saved.video.id] = saved.video
+        c.setMediaItem(StreamUri.local(saved.video, Uri.parse(saved.uri)))
+        c.prepare()
+        c.play()
+        _expanded.value = true
+    }
+
+    fun deleteDownload(saved: SavedDownload) {
+        viewModelScope.launch(Dispatchers.IO) { Downloads.delete(getApplication<Application>(), saved) }
+    }
+
+    fun pruneDownloads() {
+        viewModelScope.launch(Dispatchers.IO) { Downloads.prune(getApplication<Application>()) }
     }
 
     fun playNext(video: Video) {

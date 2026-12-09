@@ -26,9 +26,27 @@ object StreamUri {
 
     /** La URI viaja en `requestMetadata` porque la sesión descarta la otra. */
     fun withQuality(item: MediaItem, quality: Int): MediaItem {
+        // Un archivo descargado no tiene calidades: se deja como está.
+        val current = item.requestMetadata.mediaUri
+        if (current != null && current.scheme != SCHEME) return item
         val uri = of(item.mediaId, quality)
         return item.buildUpon()
             .setUri(uri)
+            .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
+            .build()
+    }
+
+    /** Un video ya descargado: se reproduce desde el archivo, sin red. */
+    fun local(video: Video, uri: Uri): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(video.title)
+            .setArtist(video.channel)
+            .setArtworkUri(video.thumbnail?.let(Uri::parse))
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(video.id)
+            .setUri(uri)
+            .setMediaMetadata(metadata)
             .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
             .build()
     }

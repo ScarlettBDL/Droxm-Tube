@@ -9,6 +9,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -36,7 +37,8 @@ class PlaybackService : MediaSessionService() {
         Solver.init(this)
         if (StreamResolver.session == null) StreamResolver.session = AuthStore(this).load()
 
-        val network = OkHttpDataSource.Factory(Http.client)
+        // DefaultDataSource: http por OkHttp y también content:// y file:// de lo descargado.
+        val network = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(Http.client))
         val resolving = ResolvingDataSource.Factory(
             DataSource.Factory { ChunkedDataSource(network.createDataSource()) },
             ResolvingDataSource.Resolver { resolve(it) },

@@ -26,6 +26,8 @@ class MergedSourceFactory(data: DataSource.Factory) : MediaSource.Factory {
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val uri = mediaItem.localConfiguration!!.uri
+        // Los archivos descargados son un MP4 común y corriente.
+        if (uri.scheme != StreamUri.SCHEME) return progressive.createMediaSource(mediaItem)
         fun track(name: String) = progressive.createMediaSource(
             mediaItem.buildUpon().setUri(uri.buildUpon().appendQueryParameter("t", name).build()).build()
         )

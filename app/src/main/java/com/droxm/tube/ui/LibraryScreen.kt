@@ -25,8 +25,11 @@ fun LibraryScreen(vm: TubeViewModel, onSettings: () -> Unit, onLog: () -> Unit) 
         Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(tab == 0, { tab = 0 }, { Text("Ver más tarde (${later.size})") })
             FilterChip(tab == 1, { tab = 1 }, { Text("Historial") })
+            FilterChip(tab == 2, { tab = 2 }, { Text("Descargas") })
         }
-        if (list.isEmpty()) {
+        if (tab == 2) {
+            DownloadsList(vm)
+        } else if (list.isEmpty()) {
             EmptyState(
                 if (tab == 0) Icons.Rounded.WatchLater else Icons.Rounded.History,
                 if (tab == 0) "Nada guardado todavía" else "Todavía no viste nada",

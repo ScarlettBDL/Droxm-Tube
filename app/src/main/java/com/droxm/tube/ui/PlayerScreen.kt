@@ -382,6 +382,7 @@ private fun Info(vm: TubeViewModel, state: PlayerState, video: Video, settings: 
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item { ActionChip(if (saved) "Guardado" else "Ver más tarde", Icons.Rounded.WatchLater) { vm.toggleLater(video) } }
+                item { ActionChip("Descargar", Icons.Rounded.Download) { vm.askDownload(video) } }
                 item { ActionChip("Compartir", Icons.Rounded.Share) { share(context, video) } }
                 item { ActionChip(speedLabel(state.speed), Icons.Rounded.Speed, onOptions) }
                 item { ActionChip("${quality}p", Icons.Rounded.HighQuality, onOptions) }

@@ -12,12 +12,12 @@ No es oficial: usa la API interna de YouTube, que puede cambiar sin aviso.
 - **Reproductor** con controles propios: doble toque para saltar 5/10/15/30 s, mantener apretado para 2x, barra de progreso, pantalla completa, ventana flotante (PiP) y segundo plano con notificación.
 - **Velocidad** de 0.25x a 3x (chips y deslizador), calidad por resolución, repetir, temporizador de apagado y reproducción automática del siguiente relacionado.
 - **Cola** de reproducción y videos relacionados debajo del video.
+- **Descargas** en segundo plano (cola, notificación con progreso): video en MP4 (H.264 + AAC, hasta 1080p) en `Movies/Droxm` o solo audio M4A en `Music/Droxm`. Se reproducen sin conexión desde Biblioteca → Descargas.
 - Inicio de sesión con la cuenta de Google (WebView) y registro de reproducción para diagnosticar fallos.
 
 ## Pendiente
 
 - Playlists de la cuenta y comentarios.
-- Descarga de videos.
 - Retomar un video donde quedó.
 
 ## Compilar

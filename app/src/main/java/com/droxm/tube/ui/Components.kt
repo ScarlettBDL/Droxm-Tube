@@ -182,6 +182,7 @@ fun VideoMenu(vm: TubeViewModel, video: Video) {
             val close = { open = false }
             MenuEntry("Reproducir a continuación", Icons.Rounded.PlaylistAdd, close) { vm.playNext(video) }
             MenuEntry("Agregar a la cola", Icons.Rounded.PlaylistAdd, close) { vm.enqueue(video) }
+            MenuEntry("Descargar", Icons.Rounded.Download, close) { vm.askDownload(video) }
             MenuEntry(
                 if (saved) "Quitar de Ver más tarde" else "Guardar en Ver más tarde",
                 Icons.Rounded.WatchLater, close,

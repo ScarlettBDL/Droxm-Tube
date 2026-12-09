@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">Droxm Tube</string>
+    <string name="download_notification_channel">Descargas</string>
+    <string name="download_notification_title">Descargando videos</string>
+    <string name="download_notification_one">1 descarga en curso</string>
+    <string name="download_notification_many">%1$d descargas en curso</string>
 </resources>

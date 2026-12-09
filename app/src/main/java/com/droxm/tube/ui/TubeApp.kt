@@ -35,6 +35,7 @@ fun TubeApp(vm: TubeViewModel) {
     val channel by vm.channel.collectAsStateWithLifecycle()
     val account by vm.account.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val downloadTarget by vm.downloadTarget.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showLog by remember { mutableStateOf(false) }
     var showOptions by remember { mutableStateOf(false) }
@@ -100,5 +101,6 @@ fun TubeApp(vm: TubeViewModel) {
         )
     }
     if (showOptions) OptionsSheet(vm) { showOptions = false }
+    downloadTarget?.let { DownloadSheet(vm, it) }
     if (showLog) LogDialog { showLog = false }
 }
