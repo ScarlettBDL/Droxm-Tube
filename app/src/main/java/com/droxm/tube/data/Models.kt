@@ -32,3 +32,19 @@ data class Page(
     val title: String? = null,
     val avatar: String? = null,
 )
+
+/** Cuánto se vio de un video, en milisegundos, para retomarlo donde quedó. */
+data class WatchProgress(val position: Long, val duration: Long) {
+    val fraction: Float get() = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+
+    /** Desde dónde seguir: 0 si se vio muy poco o casi todo. */
+    val resumeFrom: Long
+        get() = when {
+            position < 10_000L -> 0L
+            duration > 0 && position > duration - 15_000L -> 0L
+            else -> position - 2_000L
+        }
+}
+
+/** Lista de videos propia, guardada en el equipo. */
+data class Playlist(val id: String, val name: String, val videos: List<Video> = emptyList())

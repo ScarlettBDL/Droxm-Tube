@@ -18,6 +18,7 @@ import com.droxm.tube.TubeViewModel
 fun HomeScreen(vm: TubeViewModel, onSettings: () -> Unit, onLog: () -> Unit) {
     val feed by vm.home.collectAsStateWithLifecycle()
     val chip by vm.chip.collectAsStateWithLifecycle()
+    val follows by vm.library.follows.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize()) {
         AppTopBar(vm, onSettings, onLog)
         LazyRow(
@@ -30,7 +31,19 @@ fun HomeScreen(vm: TubeViewModel, onSettings: () -> Unit, onLog: () -> Unit) {
         }
         // Una lista nueva por ficha: empieza desde arriba.
         key(feed) {
-            FeedList(feed, vm, cards = true, modifier = Modifier.fillMaxSize().padding(top = 10.dp))
+            FeedList(
+                feed, vm, cards = true, modifier = Modifier.fillMaxSize().padding(top = 10.dp),
+                header = {
+                    if (follows.isNotEmpty()) {
+                        item(key = "tus-canales") {
+                            Column {
+                                SectionTitle("Tus canales")
+                                ChannelStrip(follows, vm)
+                            }
+                        }
+                    }
+                },
+            )
         }
     }
 }

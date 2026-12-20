@@ -161,6 +161,10 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
     private val _downloadTarget = MutableStateFlow<Video?>(null)
     val downloadTarget: StateFlow<Video?> = _downloadTarget.asStateFlow()
 
+    /** Video que se está por guardar en una playlist; abre la hoja de playlists. */
+    private val _playlistTarget = MutableStateFlow<Video?>(null)
+    val playlistTarget: StateFlow<Video?> = _playlistTarget.asStateFlow()
+
     init {
         Downloads.init(app)
         viewModelScope.launch { Downloads.events.collect { _message.value = it } }
@@ -180,7 +184,14 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
                 override fun onEvents(player: Player, events: Player.Events) = sync(player)
 
                 override fun onPlaybackStateChanged(state: Int) {
-                    if (state == Player.STATE_ENDED) autoNext()
+                    if (state == Player.STATE_ENDED) {
+                        markWatched()
+                        autoNext()
+                    }
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (!isPlaying) saveProgress(c)
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -189,8 +200,33 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
             })
             _controller.value = c
             sync(c)
+            // Cada 5 s se anota por dónde va, para retomar el video donde quedó.
+            viewModelScope.launch {
+                while (true) {
+                    delay(5_000)
+                    val player = _controller.value ?: continue
+                    if (player.isPlaying) saveProgress(player)
+                }
+            }
         }, ContextCompat.getMainExecutor(app))
     }
+
+    private fun saveProgress(player: Player) {
+        if (player.playbackState == Player.STATE_ENDED) return
+        val id = player.currentMediaItem?.mediaId ?: return
+        val duration = player.duration.takeIf { it > 0 } ?: return
+        library.saveProgress(id, player.currentPosition.coerceAtLeast(0L), duration)
+    }
+
+    /** Terminó el video: queda con la barra completa en las miniaturas. */
+    private fun markWatched() {
+        val c = _controller.value ?: return
+        val id = c.currentMediaItem?.mediaId ?: return
+        val duration = c.duration.takeIf { it > 0 } ?: return
+        library.saveProgress(id, duration, duration)
+    }
+
+    private fun resumeAt(video: Video): Long = library.progress.value[video.id]?.resumeFrom ?: 0L
 
     private fun session() = _account.value.session
 
@@ -331,6 +367,40 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = if (saved) "Guardado en Ver más tarde" else "Quitado de Ver más tarde"
     }
 
+    fun toggleLike(video: Video) {
+        known[video.id] = video
+        val liked = library.toggleLike(video)
+        _message.value = if (liked) "Te gusta este video" else "Quitaste tu me gusta"
+    }
+
+    fun askPlaylist(video: Video) {
+        known[video.id] = video
+        _playlistTarget.value = video
+    }
+
+    fun dismissPlaylist() {
+        _playlistTarget.value = null
+    }
+
+    fun toggleInPlaylist(id: String, video: Video) {
+        known[video.id] = video
+        val inside = library.toggleInPlaylist(id, video)
+        val name = library.playlists.value.firstOrNull { it.id == id }?.name.orEmpty()
+        _message.value = if (inside) "Agregado a $name" else "Quitado de $name"
+    }
+
+    fun createPlaylist(name: String, first: Video? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        first?.let { known[it.id] = it }
+        library.createPlaylist(clean, first)
+        _message.value = "Playlist «$clean» creada"
+    }
+
+    fun deletePlaylist(id: String) {
+        library.deletePlaylist(id)
+    }
+
     fun clearMessage() {
         _message.value = null
     }
@@ -397,12 +467,13 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         val c = _controller.value ?: return
         known[video.id] = video
         val item = StreamUri.item(video, _settings.value.quality)
+        val start = resumeAt(video)
         if (keepQueue && c.mediaItemCount > 0) {
             val at = c.currentMediaItemIndex + 1
             c.addMediaItem(at, item)
-            c.seekTo(at, 0)
+            c.seekTo(at, start)
         } else {
-            c.setMediaItem(item)
+            c.setMediaItem(item, start)
         }
         c.prepare()
         c.play()
@@ -437,7 +508,7 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
     fun playDownload(saved: SavedDownload) {
         val c = _controller.value ?: return
         known[saved.video.id] = saved.video
-        c.setMediaItem(StreamUri.local(saved.video, Uri.parse(saved.uri)))
+        c.setMediaItem(StreamUri.local(saved.video, Uri.parse(saved.uri)), resumeAt(saved.video))
         c.prepare()
         c.play()
         _expanded.value = true
@@ -471,7 +542,7 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         val c = _controller.value ?: return
         if (videos.isEmpty()) return
         videos.forEach { known[it.id] = it }
-        c.setMediaItems(videos.map { StreamUri.item(it, _settings.value.quality) }, 0, 0)
+        c.setMediaItems(videos.map { StreamUri.item(it, _settings.value.quality) }, 0, resumeAt(videos.first()))
         c.prepare()
         c.play()
         _expanded.value = true
