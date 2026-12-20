@@ -41,25 +41,7 @@ fun SubscriptionsScreen(vm: TubeViewModel, onSettings: () -> Unit, onLog: () -> 
             )
         } else {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
-                item(key = "canales") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        items(follows, key = { it.id }) { channel ->
-                            Column(
-                                Modifier.width(68.dp).clickable { vm.openChannel(channel) },
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Avatar(channel.avatar, channel.name, 60.dp)
-                                Text(
-                                    channel.name, Modifier.padding(top = 4.dp), maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis, fontSize = 11.sp,
-                                )
-                            }
-                        }
-                    }
-                }
+                item(key = "canales") { ChannelStrip(follows, vm) }
                 item(key = "titulo") { SectionTitle("Novedades") }
                 when {
                     subs.loading && subs.videos.isEmpty() -> items(3) { CardSkeleton() }

@@ -3,9 +3,11 @@ package com.droxm.tube.ui
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -53,6 +55,68 @@ fun share(context: Context, video: Video) {
     context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
+/** Botón redondo de solo ícono; al mantenerlo apretado muestra su nombre. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TipIconButton(
+    tip: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = Color.Unspecified,
+) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(tip) } },
+        state = rememberTooltipState(),
+    ) {
+        IconButton(onClick, modifier, enabled) { Icon(icon, tip, tint = tint) }
+    }
+}
+
+/**
+ * Botón de acción redondo y sin texto. [active] lo pinta de rojo; [progress] dibuja un aro
+ * alrededor (0 a 1) para mostrar avance, como en las descargas.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ActionIcon(
+    tip: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    progress: Float? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(tip) } },
+        state = rememberTooltipState(),
+    ) {
+        Box(modifier.size(44.dp), contentAlignment = Alignment.Center) {
+            FilledIconButton(
+                onClick,
+                Modifier.size(44.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (active) colors.primary else colors.surfaceContainerHigh,
+                    contentColor = if (active) colors.onPrimary else colors.onSurface,
+                ),
+            ) { Icon(icon, tip, Modifier.size(22.dp)) }
+            if (progress != null) {
+                CircularProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.size(44.dp),
+                    color = colors.primary,
+                    strokeWidth = 3.dp,
+                    trackColor = colors.surfaceContainerHighest,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun Avatar(url: String?, name: String, size: Dp = 36.dp, modifier: Modifier = Modifier) {
     Box(
@@ -68,9 +132,21 @@ fun Avatar(url: String?, name: String, size: Dp = 36.dp, modifier: Modifier = Mo
 }
 
 @Composable
-fun Thumb(video: Video, modifier: Modifier, radius: Dp = 12.dp) {
+fun Thumb(
+    video: Video,
+    modifier: Modifier,
+    radius: Dp = 12.dp,
+    progress: Float = 0f,
+    overlay: @Composable BoxScope.() -> Unit = {},
+) {
     Box(modifier.clip(RoundedCornerShape(radius)).background(MaterialTheme.colorScheme.surfaceContainer)) {
         AsyncImage(video.thumbnail, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        overlay()
+        if (progress > 0.01f) {
+            // Lo que ya se vio: barra roja abajo.
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x66FFFFFF)))
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(progress).height(3.dp).background(MaterialTheme.colorScheme.primary))
+        }
         if (video.duration.isNotEmpty()) {
             Text(
                 video.duration,
@@ -85,12 +161,47 @@ fun Thumb(video: Video, modifier: Modifier, radius: Dp = 12.dp) {
     }
 }
 
+/** Fracción vista de [video] (0 a 1); solo recompone cuando cambia ese valor. */
+@Composable
+private fun watched(vm: TubeViewModel, video: Video): Float {
+    val all = vm.library.progress.collectAsStateWithLifecycle()
+    val fraction by remember(video.id) { derivedStateOf { all.value[video.id]?.fraction ?: 0f } }
+    return fraction
+}
+
+@Composable
+private fun QuickButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(30.dp).clip(CircleShape).background(Color(0xB3000000)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, description, Modifier.size(17.dp), tint = Color.White)
+    }
+}
+
+/** Atajos sobre la miniatura: ver más tarde y a la cola. */
+@Composable
+private fun BoxScope.QuickActions(vm: TubeViewModel, video: Video) {
+    val later by vm.library.later.collectAsStateWithLifecycle()
+    val saved = later.any { it.id == video.id }
+    Row(Modifier.align(Alignment.TopEnd).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        QuickButton(
+            if (saved) Icons.Rounded.Check else Icons.Rounded.WatchLater,
+            if (saved) "Quitar de Ver más tarde" else "Ver más tarde",
+        ) { vm.toggleLater(video) }
+        QuickButton(Icons.Rounded.QueuePlayNext, "Agregar a la cola") { vm.enqueue(video) }
+    }
+}
+
 /** Ficha grande: miniatura a lo ancho, canal y datos debajo. */
 @Composable
 fun VideoCard(video: Video, vm: TubeViewModel, modifier: Modifier = Modifier) {
     val grey = MaterialTheme.colorScheme.onSurfaceVariant
     Column(modifier.fillMaxWidth().clickable { vm.play(video) }.padding(bottom = 18.dp)) {
-        Thumb(video, Modifier.padding(horizontal = 12.dp).fillMaxWidth().aspectRatio(16f / 9f), 16.dp)
+        Thumb(
+            video, Modifier.padding(horizontal = 12.dp).fillMaxWidth().aspectRatio(16f / 9f), 16.dp,
+            progress = watched(vm, video),
+        ) { QuickActions(vm, video) }
         Row(Modifier.padding(start = 12.dp, top = 10.dp), verticalAlignment = Alignment.Top) {
             Avatar(
                 video.channelAvatar, video.channel, 38.dp,
@@ -120,7 +231,7 @@ fun VideoRow(video: Video, vm: TubeViewModel, modifier: Modifier = Modifier, kee
         modifier.fillMaxWidth().clickable { vm.play(video, keepQueue) }.padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Thumb(video, Modifier.width(158.dp).aspectRatio(16f / 9f), 10.dp)
+        Thumb(video, Modifier.width(158.dp).aspectRatio(16f / 9f), 10.dp, progress = watched(vm, video))
         Column(Modifier.weight(1f).padding(start = 10.dp)) {
             Text(
                 video.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -157,14 +268,34 @@ fun ChannelRow(channel: Channel, vm: TubeViewModel) {
 
 @Composable
 fun FollowButton(following: Boolean, onClick: () -> Unit) {
-    if (following) {
-        FilledTonalButton(onClick, contentPadding = PaddingValues(horizontal = 14.dp)) {
-            Icon(Icons.Rounded.Check, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Siguiendo")
+    ActionIcon(
+        tip = if (following) "Siguiendo (tocá para dejar de seguir)" else "Seguir canal",
+        icon = if (following) Icons.Rounded.HowToReg else Icons.Rounded.PersonAdd,
+        onClick = onClick,
+        active = following,
+    )
+}
+
+/** Fila de canales seguidos, con aro rojo como las historias. */
+@Composable
+fun ChannelStrip(channels: List<Channel>, vm: TubeViewModel, modifier: Modifier = Modifier) {
+    LazyRow(
+        modifier,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        items(channels, key = { it.id }) { channel ->
+            Column(
+                Modifier.width(68.dp).clickable { vm.openChannel(channel) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Avatar(channel.avatar, channel.name, 56.dp, Modifier.border(2.dp, TubeGradient, CircleShape).padding(3.dp))
+                Text(
+                    channel.name, Modifier.padding(top = 4.dp), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, fontSize = 11.sp,
+                )
+            }
         }
-    } else {
-        Button(onClick, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("Seguir") }
     }
 }
 
@@ -176,12 +307,16 @@ fun VideoMenu(vm: TubeViewModel, video: Video) {
         DropdownMenu(open, { open = false }) {
             val later by vm.library.later.collectAsStateWithLifecycle()
             val follows by vm.library.follows.collectAsStateWithLifecycle()
+            val likes by vm.library.likes.collectAsStateWithLifecycle()
             val saved = later.any { it.id == video.id }
+            val liked = likes.any { it.id == video.id }
             val channel = video.channelRef
             val following = channel != null && follows.any { it.id == channel.id }
             val close = { open = false }
-            MenuEntry("Reproducir a continuación", Icons.Rounded.PlaylistAdd, close) { vm.playNext(video) }
-            MenuEntry("Agregar a la cola", Icons.Rounded.PlaylistAdd, close) { vm.enqueue(video) }
+            MenuEntry("Reproducir a continuación", Icons.Rounded.PlaylistPlay, close) { vm.playNext(video) }
+            MenuEntry("Agregar a la cola", Icons.Rounded.QueuePlayNext, close) { vm.enqueue(video) }
+            MenuEntry("Guardar en playlist", Icons.Rounded.LibraryAdd, close) { vm.askPlaylist(video) }
+            MenuEntry(if (liked) "Quitar me gusta" else "Me gusta", Icons.Rounded.ThumbUp, close) { vm.toggleLike(video) }
             MenuEntry("Descargar", Icons.Rounded.Download, close) { vm.askDownload(video) }
             MenuEntry(
                 if (saved) "Quitar de Ver más tarde" else "Guardar en Ver más tarde",
@@ -369,7 +504,7 @@ fun AppTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.primary),
+            Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(TubeGradient),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Rounded.PlayArrow, null, Modifier.size(21.dp), tint = Color.White)

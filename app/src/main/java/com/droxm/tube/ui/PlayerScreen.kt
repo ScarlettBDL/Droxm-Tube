@@ -49,6 +49,8 @@ import com.droxm.tube.TubeViewModel
 import com.droxm.tube.data.FeedState
 import com.droxm.tube.data.Video
 import com.droxm.tube.data.clock
+import com.droxm.tube.download.DownloadState
+import com.droxm.tube.download.Downloads
 import kotlin.math.roundToInt
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -343,6 +345,19 @@ private fun Info(vm: TubeViewModel, state: PlayerState, video: Video, settings: 
     val relatedState by (relatedFeed?.state ?: IDLE).collectAsStateWithLifecycle()
     val later by vm.library.later.collectAsStateWithLifecycle()
     val follows by vm.library.follows.collectAsStateWithLifecycle()
+    val likes by vm.library.likes.collectAsStateWithLifecycle()
+    val playlists by vm.library.playlists.collectAsStateWithLifecycle()
+    val activeDownloads by Downloads.active.collectAsStateWithLifecycle()
+    val savedDownloads by Downloads.saved.collectAsStateWithLifecycle()
+    val liked = likes.any { it.id == video.id }
+    val inPlaylist = playlists.any { list -> list.videos.any { it.id == video.id } }
+    val downloaded = savedDownloads.any { it.video.id == video.id }
+    val running = activeDownloads.firstOrNull { it.job.video.id == video.id && it.state !is DownloadState.Failed }
+    val downloadRing: Float? = when (val d = running?.state) {
+        null -> null
+        is DownloadState.Running -> d.fraction.coerceIn(0f, 1f)
+        else -> 0f
+    }
     val channel = video.channelRef
     val following = channel != null && follows.any { it.id == channel.id }
     val saved = later.any { it.id == video.id }
@@ -379,21 +394,47 @@ private fun Info(vm: TubeViewModel, state: PlayerState, video: Video, settings: 
             LazyRow(
                 Modifier.padding(vertical = 8.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                item { ActionChip(if (saved) "Guardado" else "Ver más tarde", Icons.Rounded.WatchLater) { vm.toggleLater(video) } }
-                item { ActionChip("Descargar", Icons.Rounded.Download) { vm.askDownload(video) } }
-                item { ActionChip("Compartir", Icons.Rounded.Share) { share(context, video) } }
+                item { ActionIcon(if (liked) "Quitar me gusta" else "Me gusta", Icons.Rounded.ThumbUp, { vm.toggleLike(video) }, active = liked) }
+                item {
+                    ActionIcon(
+                        if (saved) "Quitar de Ver más tarde" else "Ver más tarde",
+                        Icons.Rounded.WatchLater, { vm.toggleLater(video) }, active = saved,
+                    )
+                }
+                item {
+                    ActionIcon(
+                        "Guardar en playlist",
+                        if (inPlaylist) Icons.Rounded.PlaylistAddCheck else Icons.Rounded.PlaylistAdd,
+                        { vm.askPlaylist(video) }, active = inPlaylist,
+                    )
+                }
+                item { ActionIcon("Agregar a la cola", Icons.Rounded.QueuePlayNext, { vm.enqueue(video) }) }
+                item {
+                    ActionIcon(
+                        when {
+                            downloaded -> "Descargado"
+                            running != null -> "Descargando…"
+                            else -> "Descargar"
+                        },
+                        if (downloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                        { vm.askDownload(video) }, active = downloaded, progress = downloadRing,
+                    )
+                }
+                item { ActionIcon("Compartir", Icons.Rounded.Share, { share(context, video) }) }
+                item { ActionIcon(if (state.repeat) "Repetir: activado" else "Repetir", Icons.Rounded.Repeat, { vm.setRepeat(!state.repeat) }, active = state.repeat) }
+                item { ActionIcon("Ventana flotante", Icons.Rounded.PictureInPictureAlt, { enterPip(context) }) }
+                // Velocidad y calidad son valores, no acciones: se dejan como fichas.
                 item { ActionChip(speedLabel(state.speed), Icons.Rounded.Speed, onOptions) }
                 item { ActionChip("${quality}p", Icons.Rounded.HighQuality, onOptions) }
-                item { ActionChip(if (state.repeat) "Repetir: sí" else "Repetir", Icons.Rounded.Repeat) { vm.setRepeat(!state.repeat) } }
-                item { ActionChip("Ventana flotante", Icons.Rounded.PictureInPictureAlt) { enterPip(context) } }
             }
         }
         if (upcoming.isNotEmpty()) {
             item(key = "cola-titulo") {
                 SectionTitle("A continuación (${upcoming.size})") {
-                    TextButton(vm::clearUpcoming) { Text("Limpiar") }
+                    TipIconButton("Vaciar la cola", Icons.Rounded.DeleteSweep, vm::clearUpcoming)
                 }
             }
             itemsIndexed(upcoming, key = { i, v -> "q$i-${v.id}" }) { i, queued ->
