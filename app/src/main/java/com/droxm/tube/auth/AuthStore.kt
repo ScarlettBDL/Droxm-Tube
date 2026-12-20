@@ -118,6 +118,13 @@ class AuthStore(context: Context) {
         private const val FILE = "youtube_session"
         private val API_SID_NAMES = listOf("SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID")
 
+        /** Cookie y nombre del esquema de firma que le corresponde. */
+        private val API_SID_SCHEMES = listOf(
+            "SAPISID" to "SAPISIDHASH",
+            "__Secure-1PAPISID" to "SAPISID1PHASH",
+            "__Secure-3PAPISID" to "SAPISID3PHASH",
+        )
+
         private fun cookieValue(header: String, name: String): String? =
             header.split(';').firstNotNullOfOrNull { entry ->
                 if (entry.substringBefore('=').trim() != name) null
@@ -129,14 +136,23 @@ class AuthStore(context: Context) {
         /** Compara el nombre exacto: sin ese secreto no se puede firmar ningún pedido. */
         fun hasApiSid(header: String): Boolean = apiSid(header) != null
 
-        /** Valor del encabezado Authorization que pide YouTube junto con la cookie. */
+        /** ¿Las dos cookies son de la misma cuenta? El secreto de API no cambia al rotar la sesión. */
+        fun sameAccount(a: String, b: String): Boolean = apiSid(a)?.let { it == apiSid(b) } == true
+
+        /**
+         * Valor del encabezado Authorization que pide YouTube junto con la cookie: una firma por
+         * cada cookie de API presente (SAPISID, 1P y 3P), igual que hace yt-dlp.
+         */
         fun authorization(cookie: String, origin: String): String? {
-            val sid = apiSid(cookie) ?: return null
             val timestamp = System.currentTimeMillis() / 1000
-            val digest = MessageDigest.getInstance("SHA-1")
-                .digest("$timestamp $sid $origin".toByteArray())
-                .joinToString("") { "%02x".format(it) }
-            return "SAPISIDHASH ${timestamp}_$digest"
+            val parts = API_SID_SCHEMES.mapNotNull { (name, scheme) ->
+                val sid = cookieValue(cookie, name) ?: return@mapNotNull null
+                val digest = MessageDigest.getInstance("SHA-1")
+                    .digest("$timestamp $sid $origin".toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+                "$scheme ${timestamp}_$digest"
+            }
+            return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
         }
 
         /** `DATASYNC_ID` suele venir como `cuenta||identidad`; sirve la segunda si existe. */

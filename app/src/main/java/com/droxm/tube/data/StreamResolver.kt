@@ -1,6 +1,7 @@
 // Resolutor propio inspirado en BitChord (GPL-3.0): pide video y audio a InnerTube.
 package com.droxm.tube.data
 
+import android.webkit.CookieManager
 import com.droxm.tube.auth.AuthStore
 import com.droxm.tube.auth.Session
 import java.io.IOException
@@ -144,7 +145,13 @@ object StreamResolver {
         val visitor = visitorId()
         val gvsToken = visitor?.let { PoToken.mint(it) }
         val playerToken = if (gvsToken != null) PoToken.mint(videoId) else null
-        PlayLog.w("resolve", "$videoId potoken=${if (gvsToken != null && playerToken != null) "ok" else "no"}")
+        PlayLog.w(
+            "resolve",
+            "$videoId potoken=${if (gvsToken != null && playerToken != null) "ok" else "no"} " +
+                "sesion=${if (session != null) "si" else "no"}",
+        )
+        val reasons = mutableListOf<String>()
+        val webReasons = mutableListOf<String>()
         val tokens = if (gvsToken != null && playerToken != null) Tokens(visitor, gvsToken, playerToken) else null
         for (client in clients()) {
             val t0 = System.currentTimeMillis()
@@ -165,10 +172,21 @@ object StreamResolver {
             } catch (e: Exception) {
                 PlayLog.w("resolve", "$videoId ${client.name}: ${e.message} (${System.currentTimeMillis() - t0} ms)")
                 demote(client)
+                reasons += "${client.name}: ${e.message}"
+                if (client.origin != null) webReasons += "${client.name}: ${e.message}"
                 if (session == null || client.origin != null) last = e
             }
         }
-        val message = last?.message?.let { "No se pudo obtener el video: $it" } ?: NO_VIDEO_MESSAGE
+        // Con sesión, lo que cuenta es lo que dijeron los clientes que mandan la cookie.
+        val loginNeeded = (if (session != null) webReasons else reasons).any { reason ->
+            LOGIN_HINTS.any { reason.contains(it, ignoreCase = true) }
+        }
+        val message = when {
+            loginNeeded && session != null -> SESSION_REJECTED_MESSAGE
+            loginNeeded -> LOGIN_NEEDED_MESSAGE
+            else -> last?.message?.let { "No se pudo obtener el video: $it" } ?: NO_VIDEO_MESSAGE
+        }
+        PlayLog.w("resolve", "$videoId sin video: ${reasons.joinToString(" | ")}")
         blocked[videoId] = Blocked(System.currentTimeMillis() + BLOCK_MS, message)
         throw IOException(message)
     }
@@ -215,6 +233,24 @@ object StreamResolver {
     private val blocked = ConcurrentHashMap<String, Blocked>()
     private const val BLOCK_MS = 45_000L
     private const val NO_VIDEO_MESSAGE = "YouTube no dio un video que se pueda reproducir"
+    private const val LOGIN_NEEDED_MESSAGE =
+        "Este video pide iniciar sesión (edad o verificación). Iniciá sesión desde el ícono de cuenta."
+    private const val SESSION_REJECTED_MESSAGE =
+        "YouTube no aceptó tu sesión para este video. Cerrá sesión y volvé a entrar desde el ícono de " +
+            "cuenta; si sigue igual, copiá el registro (Ver registro)."
+
+    /** Partes de los avisos de YouTube que piden sesión, en inglés o en español. */
+    private val LOGIN_HINTS = listOf("sign in", "inicia sesi", "iniciar sesi", "confirm", "confirma", "bot", "edad")
+
+    /**
+     * La cookie con la que se pide. Si el navegador interno guarda otra de la misma cuenta, se usa
+     * esa: es la que YouTube rotó más tarde y la vieja puede haber quedado sin efecto.
+     */
+    private fun cookieFor(active: Session): String {
+        val live = runCatching { CookieManager.getInstance().getCookie(ORIGIN) }.getOrNull()
+        if (live.isNullOrBlank() || !AuthStore.hasApiSid(live)) return active.cookie
+        return if (AuthStore.sameAccount(live, active.cookie)) live else active.cookie
+    }
 
     /** El cliente que debe acompañar la descarga de bytes de [url]. */
     fun mediaHeadersFor(url: String): Map<String, String> = clientFor(url).let { client ->
@@ -318,10 +354,11 @@ object StreamResolver {
             // autentican de otra forma y no la necesitan para reproducir.
             val active = session
             if (active != null && client.origin != null) {
-                connection.setRequestProperty("Cookie", active.cookie)
+                val cookie = cookieFor(active)
+                connection.setRequestProperty("Cookie", cookie)
                 connection.setRequestProperty("X-Origin", client.origin)
                 connection.setRequestProperty("X-Goog-AuthUser", active.authUser ?: "0")
-                AuthStore.authorization(active.cookie, client.origin)
+                AuthStore.authorization(cookie, client.origin)
                     ?.let { connection.setRequestProperty("Authorization", it) }
             }
             connection.outputStream.use { it.write(body.toString().toByteArray()) }
