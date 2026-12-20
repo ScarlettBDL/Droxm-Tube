@@ -412,7 +412,7 @@ private fun AccountButton(vm: TubeViewModel, onSettings: () -> Unit, onLog: () -
 @Composable
 fun LogDialog(onClose: () -> Unit) {
     val clipboard = LocalClipboardManager.current
-    val log = remember { PlayLog.tail().ifBlank { "(registro vacío)" } }
+    var log by remember { mutableStateOf(PlayLog.tail().ifBlank { "(registro vacío)" }) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Registro") },
@@ -421,7 +421,16 @@ fun LogDialog(onClose: () -> Unit) {
                 Text(log, fontSize = 11.sp)
             }
         },
-        confirmButton = { TextButton({ clipboard.setText(AnnotatedString(log)) }) { Text("Copiar") } },
+        confirmButton = {
+            Row {
+                // Borra lo viejo: el registro nuevo trae solo lo que pase desde ahora.
+                TextButton({
+                    PlayLog.clear()
+                    log = PlayLog.tail().ifBlank { "(registro vacío)" }
+                }) { Text("Reiniciar") }
+                TextButton({ clipboard.setText(AnnotatedString(log)) }) { Text("Copiar") }
+            }
+        },
         dismissButton = { TextButton(onClose) { Text("Cerrar") } },
     )
 }
