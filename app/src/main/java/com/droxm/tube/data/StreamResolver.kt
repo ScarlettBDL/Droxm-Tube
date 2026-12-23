@@ -46,6 +46,10 @@ data class Streams(
     val audioM4a: Media? = null,
     /** Video con audio ya unidos (itag 18, 360p): último recurso para descargar. */
     val muxed: Media? = null,
+    /** Solo al resolver para descargar: videos H.264 del más alto permitido hacia abajo. */
+    val h264Candidates: List<Media> = emptyList(),
+    /** Solo al resolver para descargar: audios AAC en MP4, del mejor al peor. */
+    val m4aCandidates: List<Media> = emptyList(),
 ) {
     /** El mejor video H.264 que no pase de [wanted]: es lo que MediaMuxer guarda en un MP4 sin problemas. */
     fun h264(wanted: Int): Media? =
@@ -206,6 +210,81 @@ object StreamResolver {
         throw IOException(message)
     }
 
+    /** Lo que se baja: video H.264 y audio AAC para unir, o el MP4 que ya trae las dos pistas. */
+    class DownloadPlan(val video: Media?, val audio: Media?, val muxed: Media?)
+
+    /**
+     * Resuelve para guardar en el equipo. A diferencia de la reproducción, acá se prueba en
+     * googlevideo el formato exacto que se va a bajar (con repuestos de cada tipo) y se sigue
+     * con el próximo cliente si no pasa; el MP4 de 360p, que no pide PO token, es el último
+     * recurso. No se cachea ni se bloquea el video, para poder reintentar enseguida.
+     */
+    fun resolveForDownload(videoId: String, wanted: Int, audioOnly: Boolean): DownloadPlan {
+        val visitor = visitorId()
+        val gvsToken = visitor?.let { PoToken.mint(it) }
+        val playerToken = if (gvsToken != null) PoToken.mint(videoId) else null
+        val tokens = if (gvsToken != null && playerToken != null) Tokens(visitor, gvsToken, playerToken) else null
+        PlayLog.w(
+            "descarga",
+            "$videoId resuelve ${if (audioOnly) "audio" else "video <=${wanted}p"} " +
+                "potoken=${if (tokens != null) "ok" else "no"} sesion=${if (session != null) "si" else "no"}",
+        )
+        fun firstGood(client: Client, list: List<Media>, label: String): Media? {
+            for (media in list) {
+                val result = probe(media, label)
+                PlayLog.w("descarga", "$videoId ${client.name} ${media.mimeType.substringBefore(';')} ${media.height}p ${result.detail}")
+                if (result.ok) return media
+            }
+            return null
+        }
+        var muxed: Media? = null
+        val notes = mutableListOf<String>()
+        val loginReasons = mutableListOf<String>()
+        for (client in clients()) {
+            val t0 = System.currentTimeMillis()
+            try {
+                val own = tokens?.takeIf { client !== TV }?.let { forClient(client, it) }
+                val streams = ask(client, videoId, own, wanted)
+                if (streams == null) {
+                    notes += "${client.name}: sin formatos"
+                    continue
+                }
+                val audio = firstGood(client, streams.m4aCandidates, "audio")
+                if (audioOnly) {
+                    if (audio != null) return DownloadPlan(null, audio, null)
+                } else if (audio != null) {
+                    val video = firstGood(client, streams.h264Candidates, "video")
+                    if (video != null) return DownloadPlan(video, audio, null)
+                }
+                if (!audioOnly && muxed == null) {
+                    streams.muxed?.let { m ->
+                        val result = probe(m, "mp4")
+                        PlayLog.w("descarga", "$videoId ${client.name} 360p con audio ${result.detail}")
+                        if (result.ok) muxed = m
+                    }
+                }
+                notes += "${client.name}: 403"
+                PlayLog.w("descarga", "$videoId ${client.name} sin formato que pase (${System.currentTimeMillis() - t0} ms)")
+            } catch (e: Exception) {
+                PlayLog.w("descarga", "$videoId ${client.name}: ${e.message} (${System.currentTimeMillis() - t0} ms)")
+                notes += "${client.name}: ${e.message}"
+                if (session == null || client.origin != null) loginReasons += e.message.orEmpty()
+            }
+        }
+        muxed?.let { return DownloadPlan(null, null, it) }
+        val loginNeeded = loginReasons.any { reason -> LOGIN_HINTS.any { reason.contains(it, ignoreCase = true) } }
+        val message = when {
+            loginNeeded && session != null -> SESSION_REJECTED_MESSAGE
+            loginNeeded -> LOGIN_NEEDED_MESSAGE
+            else -> "YouTube bloqueó todas las URLs (${notes.joinToString("; ")})"
+        }
+        // Un bloqueo puede ser pasajero (muchos pedidos seguidos): ese sí vale la pena reintentarlo.
+        throw if (loginNeeded) IOException(message) else NoUsableUrl(message)
+    }
+
+    /** Ningún cliente dio una URL que googlevideo aceptara. */
+    class NoUsableUrl(message: String) : IOException(message)
+
     /** Con sesión, el token de la URL de un cliente web va atado a la cuenta, no al visitante. */
     private fun forClient(client: Client, tokens: Tokens): Tokens {
         val account = session?.dataSyncId
@@ -337,7 +416,7 @@ object StreamResolver {
 
     private class Tokens(val visitor: String?, val gvs: String, val player: String)
 
-    private fun ask(client: Client, videoId: String, tokens: Tokens?): Streams? {
+    private fun ask(client: Client, videoId: String, tokens: Tokens?, wanted: Int? = null): Streams? {
         val web = client.origin != null
         val timestamp = if (web) Solver.signatureTimestamp(playerFor(client)) else null
         val body = JSONObject()
@@ -394,7 +473,7 @@ object StreamResolver {
             val text = (if (code in 200..299) connection.inputStream else connection.errorStream)
                 ?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) throw IOException("HTTP $code")
-            return parse(JSONObject(text), videoId, client, tokens?.gvs)
+            return parse(JSONObject(text), videoId, client, tokens?.gvs, wanted)
         } finally {
             connection.disconnect()
         }
@@ -423,7 +502,7 @@ object StreamResolver {
         return context
     }
 
-    private fun parse(root: JSONObject, videoId: String, client: Client, pot: String?): Streams? {
+    private fun parse(root: JSONObject, videoId: String, client: Client, pot: String?, wanted: Int? = null): Streams? {
         val status = root.optJSONObject("playabilityStatus")
         val state = status?.optString("status").orEmpty()
         if (state.isNotEmpty() && state != "OK") {
@@ -472,7 +551,18 @@ object StreamResolver {
             m4a?.takeIf { it !== audio },
             fallback?.takeIf { f -> f !== audio && videos.none { it === f } },
         )
-        val picked = videos + audio + extras
+        // Para descargar se piden además varios H.264 y AAC de repuesto: cada formato puede
+        // exigir PO token por su cuenta, y con uno solo un 403 tira abajo toda la descarga.
+        val dlVideos = if (wanted == null) emptyList() else {
+            val h264 = adaptive.filter { mime(it).startsWith("video/") && "avc1" in mime(it) && usable(it) && quality(it) > 0 }
+                .groupBy(::quality).map { (_, group) -> group.maxBy(::bitrate) }
+            h264.filter { quality(it) <= wanted }.sortedByDescending(::quality)
+                .ifEmpty { h264.sortedBy(::quality) }.take(3)
+        }
+        val dlAudios = if (wanted == null) emptyList() else {
+            original.filter { mime(it).startsWith("audio/mp4") }.sortedByDescending(::bitrate).take(2)
+        }
+        val picked = (videos + audio + extras + dlVideos + dlAudios).distinct()
         val urls = if (client.origin != null) {
             Solver.urls(playerFor(client), picked)
         } else {
@@ -508,7 +598,9 @@ object StreamResolver {
             PlayLog.w("resolve", "$videoId ${client.name}: sin URLs directas sabr=${data.has("serverAbrStreamingUrl")}")
             return null
         }
-        return Streams(solvedVideos, solvedAudio, solvedM4a, solvedMuxed)
+        val h264Candidates = dlVideos.mapNotNull { f -> urlOf(f)?.let { media(f, it, quality(f)) } }
+        val m4aCandidates = dlAudios.mapNotNull { f -> urlOf(f)?.let { media(f, it, 0) } }
+        return Streams(solvedVideos, solvedAudio, solvedM4a, solvedMuxed, h264Candidates, m4aCandidates)
     }
 
     private fun playerFor(client: Client) = if (client === TV) Solver.TV_PLAYER else Solver.WEB_PLAYER

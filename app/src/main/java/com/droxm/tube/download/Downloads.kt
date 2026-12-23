@@ -7,7 +7,6 @@ import androidx.core.content.ContextCompat
 import com.droxm.tube.data.Codec
 import com.droxm.tube.data.PlayLog
 import com.droxm.tube.data.StreamResolver
-import com.droxm.tube.data.Streams
 import com.droxm.tube.data.Video
 import com.droxm.tube.playback.DownloadService
 import java.io.File
@@ -20,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -59,6 +60,8 @@ data class SavedDownload(val video: Video, val audioOnly: Boolean, val height: I
 object Downloads {
     private const val PREFS = "downloads"
     private const val SAVED = "saved"
+    private const val MAX_ATTEMPTS = 3
+    private const val PAUSE_BETWEEN_MS = 1_500L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<DownloadJob>(Channel.UNLIMITED)
@@ -168,6 +171,8 @@ object Downloads {
                     current = job.key to child
                     child.join()
                     current = null
+                    // Una pausa entre videos: pedidos en ráfaga son lo que más rápido hace que googlevideo corte.
+                    delay(PAUSE_BETWEEN_MS)
                 }
             }
         }
@@ -191,29 +196,43 @@ object Downloads {
 
     private class Result(val uri: Uri, val height: Int)
 
-    /** Si googlevideo corta la URL a mitad, se vuelve a resolver el video y se empieza de nuevo, una sola vez. */
+    /**
+     * Hasta [MAX_ATTEMPTS] intentos. Cada uno resuelve de nuevo (URLs frescas, formatos probados) y
+     * entre uno y otro se espera más, porque un bloqueo de googlevideo suele ser por exceso de pedidos.
+     */
     private suspend fun withRetry(context: Context, job: DownloadJob): Result {
-        var retried = false
+        var attempt = 1
         while (true) {
             try {
                 return execute(context, job)
-            } catch (e: Downloader.Refused) {
-                if (retried) throw IOException("YouTube rechazó la descarga (HTTP ${e.code})")
-                retried = true
-                PlayLog.w("descarga", "${job.video.id}: URL rechazada (HTTP ${e.code}), se resuelve de nuevo")
-                StreamResolver.onPlaybackRefused(e.url, e.code)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                PlayLog.w("descarga", "${job.video.id} intento $attempt de $MAX_ATTEMPTS: ${e.javaClass.simpleName}: ${e.message}")
+                if (attempt >= MAX_ATTEMPTS || !retriable(e)) throw e
+                progress(job, DownloadState.Running(0f, "Reintentando ($attempt de $MAX_ATTEMPTS)"))
+                delay(if (attempt == 1) 3_000L else 8_000L)
+                attempt++
             }
         }
     }
 
+    private fun retriable(e: Exception) = e is Downloader.Refused || e is StreamResolver.NoUsableUrl ||
+        e is java.net.SocketException || e is java.net.SocketTimeoutException || e is javax.net.ssl.SSLException
+
     private suspend fun execute(context: Context, job: DownloadJob): Result {
         progress(job, DownloadState.Running(0f, "Buscando el video"))
-        val streams = StreamResolver.resolveBlocking(job.video.id, job.quality)
-        return if (job.audioOnly) saveAudio(context, job, streams) else saveVideo(context, job, streams)
+        val plan = withContext(Dispatchers.IO) {
+            StreamResolver.resolveForDownload(job.video.id, job.quality, job.audioOnly)
+        }
+        return if (job.audioOnly) {
+            saveAudio(context, job, plan.audio ?: throw IOException("Este video no ofrece audio en M4A"))
+        } else {
+            saveVideo(context, job, plan)
+        }
     }
 
-    private suspend fun saveAudio(context: Context, job: DownloadJob, streams: Streams): Result {
-        val audio = streams.audioM4a ?: throw IOException("Este video no ofrece audio en M4A")
+    private suspend fun saveAudio(context: Context, job: DownloadJob, audio: com.droxm.tube.data.Media): Result {
         val name = Names.fileName(job.video.title, "", "m4a", job.video.id)
         val pending = DownloadStore.begin(context, name, DownloadStore.Kind.AUDIO, job.video.title)
         try {
@@ -232,11 +251,11 @@ object Downloads {
         }
     }
 
-    private suspend fun saveVideo(context: Context, job: DownloadJob, streams: Streams): Result {
-        val video = streams.h264(job.quality)
-        val audio = streams.audioM4a
+    private suspend fun saveVideo(context: Context, job: DownloadJob, plan: StreamResolver.DownloadPlan): Result {
+        val video = plan.video
+        val audio = plan.audio
         if (video != null && audio != null) return merge(context, job, video, audio)
-        val muxed = streams.muxed
+        val muxed = plan.muxed
             ?: throw IOException("No hay una calidad H.264 con audio para guardar este video")
         val name = Names.fileName(job.video.title, "${muxed.height}p", "mp4", job.video.id)
         val pending = DownloadStore.begin(context, name, DownloadStore.Kind.VIDEO, job.video.title)
