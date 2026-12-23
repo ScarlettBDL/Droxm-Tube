@@ -108,6 +108,23 @@ object Downloads {
         return true
     }
 
+    /** El archivo local de [videoId] si ya se bajó: se prefiere el video al audio. */
+    fun localFor(videoId: String): SavedDownload? {
+        val mine = _saved.value.filter { it.video.id == videoId }
+        return mine.firstOrNull { !it.audioOnly } ?: mine.firstOrNull()
+    }
+
+    /** Encola varios a la vez (una playlist). @return cuántos se agregaron; el resto ya estaba. */
+    fun enqueueAll(context: Context, jobs: List<DownloadJob>): Int =
+        jobs.count { enqueueQuiet(context, it) }
+
+    /** Como [enqueue] pero sin un aviso por cada video ya descargado. */
+    private fun enqueueQuiet(context: Context, job: DownloadJob): Boolean {
+        init(context)
+        if (_saved.value.any { it.key == job.key }) return false
+        return enqueue(context, job)
+    }
+
     fun cancel(key: String) {
         cancelled.add(key)
         current?.takeIf { it.first == key }?.second?.cancel()

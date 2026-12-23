@@ -29,11 +29,21 @@ fun DownloadsList(vm: TubeViewModel) {
     if (active.isEmpty() && saved.isEmpty()) {
         EmptyState(
             Icons.Rounded.Download, "Sin descargas",
-            "Tocá ⋮ en un video y elegí «Descargar».", Modifier.fillMaxSize(),
+            "Bajá un video con el ícono de descarga del reproductor, o una lista entera desde Playlists.", Modifier.fillMaxSize(),
         )
         return
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
+        if (saved.isNotEmpty()) item(key = "acciones") {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ActionIcon("Reproducir todo sin conexión", Icons.Rounded.PlayArrow, vm::playAllDownloads, active = true)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${saved.map { it.video.id }.distinct().size} videos sin conexión",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         items(active, key = { "a${it.job.key}" }) { ActiveRow(vm, it) }
         items(saved, key = { "s${it.key}" }) { SavedRow(vm, it) }
     }

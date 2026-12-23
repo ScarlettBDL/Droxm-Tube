@@ -456,17 +456,22 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         val currentId = c.currentMediaItem?.mediaId
         val next = _related.value?.state?.value?.videos?.firstOrNull { it.id != currentId } ?: return
         known[next.id] = next
-        c.addMediaItem(StreamUri.item(next, _settings.value.quality))
+        c.addMediaItem(itemFor(next))
         c.seekTo(c.mediaItemCount - 1, 0)
         c.prepare()
         c.play()
     }
 
+    /** Si el video ya está descargado se reproduce del archivo: arranca al instante y sin red. */
+    private fun itemFor(video: Video): MediaItem =
+        Downloads.localFor(video.id)?.let { StreamUri.local(video, Uri.parse(it.uri)) }
+            ?: StreamUri.item(video, _settings.value.quality)
+
     /** Reproduce [video]. Con [keepQueue] entra después del actual en vez de reemplazar la cola. */
     fun play(video: Video, keepQueue: Boolean = false) {
         val c = _controller.value ?: return
         known[video.id] = video
-        val item = StreamUri.item(video, _settings.value.quality)
+        val item = itemFor(video)
         val start = resumeAt(video)
         if (keepQueue && c.mediaItemCount > 0) {
             val at = c.currentMediaItemIndex + 1
@@ -494,6 +499,40 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         _downloadTarget.value = null
         val queued = Downloads.enqueue(getApplication<Application>(), DownloadJob(video, quality, audioOnly))
         if (queued) _message.value = "Descarga en cola"
+    }
+
+    /** Una lista de videos (playlist, me gusta…) a la que se le elige la calidad antes de bajarla. */
+    class BatchTarget(val title: String, val videos: List<Video>)
+
+    private val _batchTarget = MutableStateFlow<BatchTarget?>(null)
+    val batchTarget: StateFlow<BatchTarget?> = _batchTarget.asStateFlow()
+
+    fun askDownloadAll(title: String, videos: List<Video>) {
+        if (videos.isEmpty()) return
+        videos.forEach { known[it.id] = it }
+        _batchTarget.value = BatchTarget(title, videos)
+    }
+
+    fun dismissDownloadAll() {
+        _batchTarget.value = null
+    }
+
+    fun downloadAll(videos: List<Video>, quality: Int, audioOnly: Boolean) {
+        _batchTarget.value = null
+        val added = Downloads.enqueueAll(
+            getApplication<Application>(), videos.distinctBy { it.id }.map { DownloadJob(it, quality, audioOnly) },
+        )
+        _message.value = when (added) {
+            0 -> "Ya estaba todo descargado o en cola"
+            1 -> "1 descarga en cola"
+            else -> "$added descargas en cola"
+        }
+    }
+
+    /** Reproduce todo lo descargado, un solo archivo por video. */
+    fun playAllDownloads() {
+        val videos = Downloads.saved.value.map { it.video }.distinctBy { it.id }
+        playAll(videos)
     }
 
     fun cancelDownload(key: String) = Downloads.cancel(key)
@@ -526,7 +565,7 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         val c = _controller.value ?: return
         if (c.mediaItemCount == 0) return play(video)
         known[video.id] = video
-        c.addMediaItem(c.currentMediaItemIndex + 1, StreamUri.item(video, _settings.value.quality))
+        c.addMediaItem(c.currentMediaItemIndex + 1, itemFor(video))
         _message.value = "Se reproduce a continuación"
     }
 
@@ -534,7 +573,7 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         val c = _controller.value ?: return
         if (c.mediaItemCount == 0) return play(video)
         known[video.id] = video
-        c.addMediaItem(StreamUri.item(video, _settings.value.quality))
+        c.addMediaItem(itemFor(video))
         _message.value = "Agregado a la cola"
     }
 
@@ -542,7 +581,7 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         val c = _controller.value ?: return
         if (videos.isEmpty()) return
         videos.forEach { known[it.id] = it }
-        c.setMediaItems(videos.map { StreamUri.item(it, _settings.value.quality) }, 0, resumeAt(videos.first()))
+        c.setMediaItems(videos.map { itemFor(it) }, 0, resumeAt(videos.first()))
         c.prepare()
         c.play()
         _expanded.value = true

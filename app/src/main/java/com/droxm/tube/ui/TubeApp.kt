@@ -36,6 +36,7 @@ fun TubeApp(vm: TubeViewModel) {
     val account by vm.account.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val downloadTarget by vm.downloadTarget.collectAsStateWithLifecycle()
+    val batchTarget by vm.batchTarget.collectAsStateWithLifecycle()
     val playlistTarget by vm.playlistTarget.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showLog by remember { mutableStateOf(false) }
@@ -103,6 +104,7 @@ fun TubeApp(vm: TubeViewModel) {
     }
     if (showOptions) OptionsSheet(vm) { showOptions = false }
     downloadTarget?.let { DownloadSheet(vm, it) }
+    batchTarget?.let { DownloadAllSheet(vm, it) }
     playlistTarget?.let { PlaylistSheet(vm, it) }
     if (showLog) LogDialog { showLog = false }
 }

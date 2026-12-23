@@ -153,20 +153,28 @@ object StreamResolver {
         val reasons = mutableListOf<String>()
         val webReasons = mutableListOf<String>()
         val tokens = if (gvsToken != null && playerToken != null) Tokens(visitor, gvsToken, playerToken) else null
+        var partial: Partial? = null
         for (client in clients()) {
             val t0 = System.currentTimeMillis()
             try {
                 val own = tokens?.takeIf { client !== TV }?.let { forClient(client, it) }
                 val streams = ask(client, videoId, own)
-                val ok = streams != null && probe(streams.video(wanted)) && probe(streams.audio)
+                val video = streams?.let { probe(it.video(wanted), "video") }
+                val audio = streams?.let { probe(it.audio, "audio") }
+                val ok = video != null && audio != null && video.ok && audio.ok
                 PlayLog.w(
                     "resolve",
                     "$videoId ${client.name}: alturas=${streams?.heights} " +
-                        "probe=${if (ok) "ok" else "no"} (${System.currentTimeMillis() - t0} ms)",
+                        "probe=${if (ok) "ok" else "no"} " +
+                        "${video?.detail.orEmpty()} ${audio?.detail.orEmpty()} " +
+                        "(${System.currentTimeMillis() - t0} ms)",
                 )
                 if (streams != null && ok) {
                     cache[videoId] = Cached(streams, System.currentTimeMillis())
                     return streams
+                }
+                if (streams != null && partial == null && video!!.startOk && audio!!.startOk) {
+                    partial = Partial(streams, client)
                 }
                 demote(client)
             } catch (e: Exception) {
@@ -176,6 +184,13 @@ object StreamResolver {
                 if (client.origin != null) webReasons += "${client.name}: ${e.message}"
                 if (session == null || client.origin != null) last = e
             }
+        }
+        // Nadie pasó la prueba completa, pero una URL respondió al principio: ExoPlayer pide
+        // rangos chicos y puede andar. Se cachea poco para volver a intentar pronto.
+        partial?.let {
+            PlayLog.w("resolve", "$videoId sin prueba completa; se prueba con ${it.client.name}")
+            cache[videoId] = Cached(it.streams, System.currentTimeMillis() - TTL_MS + 2 * 60 * 1000L)
+            return it.streams
         }
         // Con sesión, lo que cuenta es lo que dijeron los clientes que mandan la cookie.
         val loginNeeded = (if (session != null) webReasons else reasons).any { reason ->
@@ -211,22 +226,35 @@ object StreamResolver {
      * lejos del principio (cerca del final si el archivo es chico). Siempre se prueba: un archivo
      * chico o de largo desconocido no es garantía de que funcione.
      */
-    private fun probe(stream: Media): Boolean {
+    private class Probe(val startOk: Boolean, val farOk: Boolean, val detail: String) {
+        val ok get() = startOk && farOk
+    }
+
+    /** Resultado de probar un formato: código HTTP del principio y de un punto lejano. */
+    private fun probe(stream: Media, label: String): Probe {
         val length = stream.contentLength
         val far = if (length != null) minOf(PROBE_AT, maxOf(0L, length - 1024)) else PROBE_AT
-        val ok = listOf(0L, far).distinct().all { at ->
+        val results = listOf(0L, far).distinct().map { at ->
             try {
                 val request = Request.Builder().url(stream.url)
                     .header("Range", "bytes=$at-${at + 1023}")
                     .apply { stream.headers.forEach { (name, value) -> header(name, value) } }
                     .build()
-                Http.client.newCall(request).execute().use { it.code in 200..299 || it.code == 416 }
+                Http.client.newCall(request).execute().use { it.code }
             } catch (e: IOException) {
-                true // sin red no se puede juzgar; que decida el reproductor
+                -1 // sin red no se puede juzgar; que decida el reproductor
             }
         }
-        return ok
+        fun good(code: Int) = code in 200..299 || code == 416 || code == -1
+        return Probe(
+            startOk = good(results.first()),
+            farOk = results.all(::good),
+            detail = "$label=${results.joinToString("/")}",
+        )
     }
+
+    /** Una URL que pasó el principio pero no la lectura lejana; se usa si nada pasa completo. */
+    private class Partial(val streams: Streams, val client: Client)
 
     /** Videos para los que ningún cliente dio una URL que pasara la prueba: no se reintenta enseguida. */
     private class Blocked(val until: Long, val message: String)

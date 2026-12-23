@@ -105,6 +105,11 @@ private fun SavedVideos(
         item(key = "acciones-$key") {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ActionIcon("Reproducir todo", Icons.Rounded.PlayArrow, { vm.playAll(list) }, active = true)
+                DownloadAllButton(
+                    vm,
+                    when (key) { "likes" -> "Me gusta"; "historial" -> "Historial"; else -> "Ver más tarde" },
+                    list, Modifier.padding(start = 4.dp),
+                )
                 Spacer(Modifier.weight(1f))
                 Text("${list.size} videos", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (onClear != null) TipIconButton("Vaciar lista", Icons.Rounded.DeleteSweep, onClear)
@@ -202,6 +207,7 @@ private fun PlaylistDetail(vm: TubeViewModel, playlist: Playlist, onBack: () -> 
                 Text("${playlist.videos.size} videos", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             ActionIcon("Reproducir todo", Icons.Rounded.PlayArrow, { vm.playAll(playlist.videos) }, active = playlist.videos.isNotEmpty())
+            if (playlist.videos.isNotEmpty()) DownloadAllButton(vm, playlist.name, playlist.videos, Modifier.padding(start = 4.dp))
             TipIconButton("Eliminar playlist", Icons.Rounded.Delete, { deleting = true })
         }
         if (playlist.videos.isEmpty()) {
