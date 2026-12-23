@@ -94,4 +94,55 @@ class SearchParserTest {
         assertEquals(emptyList<Video>(), page.videos)
         assertNull(page.continuation)
     }
+
+    @Test
+    fun readsPlaylistItemsAndSkipsUnavailableOnes() {
+        val page = SearchParser.parse(
+            JSONObject(
+                """
+                {"contents":[
+                  {"playlistVideoRenderer":{"videoId":"pl123456789","isPlayable":true,
+                    "title":{"runs":[{"text":"Tema uno"}]},
+                    "shortBylineText":{"runs":[{"text":"Artista","navigationEndpoint":{"browseEndpoint":{"browseId":"UCart"}}}]},
+                    "lengthText":{"simpleText":"3:21"},
+                    "videoInfo":{"runs":[{"text":"10 vistas"},{"text":" • "},{"text":"hace 2 años"}]},
+                    "thumbnail":{"thumbnails":[{"url":"mini"}]}}},
+                  {"playlistVideoRenderer":{"videoId":"gone1234567","isPlayable":false,
+                    "title":{"simpleText":"[Video eliminado]"}}},
+                  {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"mas"}}}}
+                ]}
+                """
+            )
+        )
+        val video = page.videos.single()
+        assertEquals("pl123456789", video.id)
+        assertEquals("Tema uno", video.title)
+        assertEquals("Artista", video.channel)
+        assertEquals("3:21", video.duration)
+        assertEquals("10 vistas · hace 2 años", video.details)
+        assertEquals("mas", page.continuation)
+    }
+
+    @Test
+    fun readsLibraryPlaylistsInBothFormats() {
+        val found = SearchParser.playlists(
+            JSONObject(
+                """
+                {"contents":[
+                  {"gridPlaylistRenderer":{"playlistId":"PLabcdefghijk1","title":{"runs":[{"text":"Rock"}]}}},
+                  {"lockupViewModel":{"contentId":"PLabcdefghijk2","contentType":"LOCKUP_CONTENT_TYPE_PLAYLIST",
+                    "metadata":{"lockupMetadataViewModel":{"title":{"content":"Estudio"}}}}},
+                  {"lockupViewModel":{"contentId":"vid12345678","contentType":"LOCKUP_CONTENT_TYPE_VIDEO",
+                    "metadata":{"lockupMetadataViewModel":{"title":{"content":"Un video"}}}}},
+                  {"gridPlaylistRenderer":{"playlistId":"WL","title":{"simpleText":"Ver más tarde"}}},
+                  {"gridPlaylistRenderer":{"playlistId":"RDabcdefghijk3","title":{"simpleText":"Mix"}}}
+                ]}
+                """
+            )
+        )
+        assertEquals(
+            listOf(RemotePlaylist("PLabcdefghijk1", "Rock"), RemotePlaylist("PLabcdefghijk2", "Estudio")),
+            found,
+        )
+    }
 }

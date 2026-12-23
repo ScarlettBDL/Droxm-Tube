@@ -23,6 +23,7 @@ fun OptionsSheet(vm: TubeViewModel, onDismiss: () -> Unit) {
     val state by vm.player.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val sleepEnd by vm.sleepEnd.collectAsStateWithLifecycle()
+    val syncHistory by vm.syncHistory.collectAsStateWithLifecycle()
     val heights = state.heights.ifEmpty { listOf(1080, 720, 480, 360) }
     val activeHeight = heights.filter { it <= settings.quality }.maxOrNull() ?: heights.minOrNull()
     val sleepMinutes = sleepEnd?.let { (((it - System.currentTimeMillis()) / 60_000) + 1).coerceAtLeast(1) }
@@ -88,6 +89,11 @@ fun OptionsSheet(vm: TubeViewModel, onDismiss: () -> Unit) {
                 vm.update { s -> s.copy(keepSpeed = it, speed = if (it) state.speed else 1f) }
             }
             Option("Repetir el video actual", null, state.repeat, vm::setRepeat)
+            Title("Cuenta de YouTube")
+            Option(
+                "Guardar en el historial de YouTube", "Lo que veas acá queda en el historial de tu cuenta",
+                syncHistory, vm::setSyncHistory,
+            )
             Text(
                 "Tip: mantené apretado el video para verlo a 2x mientras tanto.",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,

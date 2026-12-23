@@ -28,12 +28,16 @@ object Codec {
     )
 
     fun toJson(p: Playlist): JSONObject = JSONObject()
-        .put("id", p.id).put("name", p.name)
+        .put("id", p.id).put("name", p.name).put("remote", p.remote)
         .put("videos", JSONArray().also { array -> p.videos.forEach { array.put(toJson(it)) } })
 
     fun playlist(o: JSONObject): Playlist {
         val array = o.optJSONArray("videos") ?: JSONArray()
-        return Playlist(o.getString("id"), o.optString("name"), List(array.length()) { video(array.getJSONObject(it)) })
+        return Playlist(
+            o.getString("id"), o.optString("name"),
+            List(array.length()) { video(array.getJSONObject(it)) },
+            o.optBoolean("remote"),
+        )
     }
 
     fun toJson(progress: Map<String, WatchProgress>): JSONObject {
@@ -130,6 +134,80 @@ class Library(context: Context) {
         _likes.value = if (liked) listOf(video) + current.take(299) else current.filter { it.id != video.id }
         saveVideos("likes", _likes.value)
         return liked
+    }
+
+    // ------------------------------------------------------- Sincronización con la cuenta
+
+    /**
+     * Aplica lo leído de la cuenta. La cuenta manda, salvo que una parte llegue vacía y acá haya
+     * datos (casi seguro un cambio de formato de YouTube, no que todo se borró). Con
+     * [keepLocal] (primera sincronización) lo que solo estaba en el equipo se conserva.
+     */
+    fun applySync(pulled: PulledLibrary, keepLocal: Boolean) {
+        pulled.likes?.let { remote ->
+            val merged = mergeList(_likes.value, remote, keepLocal)
+            if (merged != null) {
+                _likes.value = merged
+                saveVideos("likes", merged)
+            }
+        }
+        pulled.later?.let { remote ->
+            val merged = mergeList(_later.value, remote, keepLocal)
+            if (merged != null) {
+                _later.value = merged
+                saveVideos("later", merged)
+            }
+        }
+        pulled.history?.let { remote ->
+            if (remote.isNotEmpty()) {
+                val ids = remote.map { it.id }.toSet()
+                _history.value = (_history.value.filter { it.id !in ids } + remote).take(150)
+                saveVideos("history", _history.value)
+            }
+        }
+        pulled.playlists?.let { remote ->
+            if (remote.isNotEmpty() || _playlists.value.none { it.remote }) {
+                _playlists.value = remote + _playlists.value.filter { !it.remote }
+                savePlaylists()
+            }
+        }
+        pulled.channels?.let { if (it.isNotEmpty()) follow(it) }
+    }
+
+    private fun mergeList(local: List<Video>, remote: List<Video>, keepLocal: Boolean): List<Video>? {
+        if (remote.isEmpty() && local.isNotEmpty() && !keepLocal) return null
+        val ids = remote.map { it.id }.toSet()
+        val extra = if (keepLocal) local.filter { it.id !in ids } else emptyList()
+        return (remote + extra).take(300)
+    }
+
+    /** Lo que quedó solo en el equipo y no está en [remote]: es lo que hay que subir la primera vez. */
+    fun onlyLocal(local: List<Video>, remote: List<Video>?): List<Video> {
+        val ids = remote.orEmpty().map { it.id }.toSet()
+        return local.filter { it.id !in ids }
+    }
+
+    /** Agrega una playlist ya creada en la cuenta. */
+    fun addPlaylist(playlist: Playlist) {
+        _playlists.value = _playlists.value.filter { it.id != playlist.id } + playlist
+        savePlaylists()
+    }
+
+    /** Vuelve a poner una playlist borrada si la cuenta no aceptó el cambio. */
+    fun restorePlaylist(playlist: Playlist) {
+        if (_playlists.value.none { it.id == playlist.id }) addPlaylist(playlist)
+    }
+
+    /** Cambia una playlist del equipo por su versión ya subida a la cuenta. */
+    fun replacePlaylist(localId: String, uploaded: Playlist) {
+        _playlists.value = _playlists.value.map { if (it.id == localId) uploaded else it }
+        savePlaylists()
+    }
+
+    /** Al cerrar sesión, las playlists de la cuenta salen del equipo; siguen en YouTube. */
+    fun dropRemotePlaylists() {
+        _playlists.value = _playlists.value.filter { !it.remote }
+        savePlaylists()
     }
 
     /** Crea la playlist, con [first] adentro si se pasa. */

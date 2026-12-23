@@ -46,5 +46,16 @@ data class WatchProgress(val position: Long, val duration: Long) {
         }
 }
 
-/** Lista de videos propia, guardada en el equipo. */
-data class Playlist(val id: String, val name: String, val videos: List<Video> = emptyList())
+/**
+ * Lista de videos. Si [remote] es true es una playlist de la cuenta de YouTube y [id] es su
+ * identificador allá; si no, vive solo en el equipo.
+ */
+data class Playlist(
+    val id: String,
+    val name: String,
+    val videos: List<Video> = emptyList(),
+    val remote: Boolean = false,
+)
+
+/** Una playlist de la cuenta tal como aparece en la biblioteca, todavía sin sus videos. */
+data class RemotePlaylist(val id: String, val title: String)

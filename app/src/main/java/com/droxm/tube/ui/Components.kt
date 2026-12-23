@@ -538,9 +538,34 @@ private fun AccountButton(vm: TubeViewModel, onSettings: () -> Unit, onLog: () -
                     clearBrowserSession()
                 }
             }
+            if (name != null) {
+                val sync by vm.sync.collectAsStateWithLifecycle()
+                val playlists by vm.library.playlists.collectAsStateWithLifecycle()
+                MenuEntry(
+                    if (sync.running) "Sincronizando…" else "Sincronizar con YouTube" + lastSyncLabel(sync.last),
+                    Icons.Rounded.Sync, close,
+                ) { vm.syncNow() }
+                if (playlists.any { !it.remote }) {
+                    MenuEntry("Subir playlists del equipo a YouTube", Icons.Rounded.CloudUpload, close) {
+                        vm.uploadLocalPlaylists()
+                    }
+                }
+            }
             MenuEntry("Ajustes de reproducción", Icons.Rounded.Settings, close, onSettings)
             MenuEntry("Ver registro", Icons.Rounded.History, close, onLog)
         }
+    }
+}
+
+/** " · hace 5 min" para el menú; vacío si nunca se sincronizó. */
+private fun lastSyncLabel(last: Long): String {
+    if (last <= 0L) return ""
+    val minutes = (System.currentTimeMillis() - last) / 60_000
+    return when {
+        minutes < 1 -> " · ahora"
+        minutes < 60 -> " · hace $minutes min"
+        minutes < 60 * 24 -> " · hace ${minutes / 60} h"
+        else -> " · hace ${minutes / (60 * 24)} d"
     }
 }
 

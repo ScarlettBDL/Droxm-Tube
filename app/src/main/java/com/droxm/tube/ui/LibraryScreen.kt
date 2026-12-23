@@ -204,7 +204,10 @@ private fun PlaylistDetail(vm: TubeViewModel, playlist: Playlist, onBack: () -> 
             TipIconButton("Volver", Icons.AutoMirrored.Rounded.ArrowBack, onBack)
             Column(Modifier.weight(1f)) {
                 Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                Text("${playlist.videos.size} videos", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "${playlist.videos.size} videos" + if (playlist.remote) " · en YouTube" else " · solo en el equipo",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             ActionIcon("Reproducir todo", Icons.Rounded.PlayArrow, { vm.playAll(playlist.videos) }, active = playlist.videos.isNotEmpty())
             if (playlist.videos.isNotEmpty()) DownloadAllButton(vm, playlist.name, playlist.videos, Modifier.padding(start = 4.dp))

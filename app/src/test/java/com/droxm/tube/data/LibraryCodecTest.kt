@@ -28,4 +28,13 @@ class LibraryCodecTest {
         assertEquals(0.25f, WatchProgress(50L, 200L).fraction, 0.0001f)
         assertEquals(0f, WatchProgress(50L, 0L).fraction, 0.0001f)
     }
+
+    @Test
+    fun remoteFlagSurvivesJsonAndDefaultsToLocal() {
+        val remote = Playlist("PLabcdefghijk1", "En la cuenta", listOf(Video("a", "Uno")), remote = true)
+        assertEquals(remote, Codec.playlist(Codec.toJson(remote)))
+        // Lo guardado por versiones viejas no tiene el campo: es una playlist del equipo.
+        val old = Codec.toJson(Playlist("p1", "Vieja")).apply { remove("remote") }
+        assertEquals(false, Codec.playlist(old).remote)
+    }
 }

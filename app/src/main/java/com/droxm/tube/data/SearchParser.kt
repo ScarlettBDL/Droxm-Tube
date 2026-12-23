@@ -7,8 +7,10 @@ import org.json.JSONObject
 object SearchParser {
     private val RENDERERS = setOf(
         "videoRenderer", "compactVideoRenderer", "gridVideoRenderer", "lockupViewModel",
-        "channelRenderer", "gridChannelRenderer",
+        "channelRenderer", "gridChannelRenderer", "playlistVideoRenderer",
     )
+    private val PLAYLIST_RENDERERS = setOf("gridPlaylistRenderer", "playlistRenderer", "lockupViewModel")
+    private val SYSTEM_PLAYLISTS = setOf("LL", "WL", "LM", "HL")
 
     /** [within] limita la lectura a una parte de la respuesta (p. ej. `secondaryResults`). */
     fun parse(root: JSONObject, within: String? = null): Page {
@@ -30,6 +32,30 @@ object SearchParser {
         return Page(videos.distinctBy { it.id }, channels.distinctBy { it.id }, token)
     }
 
+    /**
+     * Las playlists de la biblioteca de la cuenta. Se descartan las que arma YouTube solo
+     * (mixes, Me gusta, Ver más tarde): esas se sincronizan por otro lado o no se pueden editar.
+     */
+    fun playlists(root: JSONObject): List<RemotePlaylist> {
+        val found = mutableListOf<Pair<String, JSONObject>>()
+        walk(root, found, PLAYLIST_RENDERERS)
+        return found.mapNotNull { (key, node) ->
+            val id: String
+            val title: String
+            if (key == "lockupViewModel") {
+                if (node.optString("contentType") != "LOCKUP_CONTENT_TYPE_PLAYLIST") return@mapNotNull null
+                id = node.optString("contentId")
+                title = node.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+                    ?.optJSONObject("title")?.optString("content").orEmpty()
+            } else {
+                id = node.optString("playlistId")
+                title = text(node.optJSONObject("title"))
+            }
+            if (id.length < 13 || id in SYSTEM_PLAYLISTS || id.startsWith("RD") || title.isBlank()) null
+            else RemotePlaylist(id, title)
+        }.distinctBy { it.id }
+    }
+
     /** Nombre y foto de un canal, de la respuesta de `browse`. */
     fun header(root: JSONObject): Pair<String?, String?> {
         val meta = find(root, "channelMetadataRenderer")
@@ -48,6 +74,8 @@ object SearchParser {
 
     private fun video(r: JSONObject): Video? {
         val id = r.optString("videoId").ifBlank { return null }
+        // En las playlists, los videos borrados o privados vienen marcados como no reproducibles.
+        if (r.has("isPlayable") && !r.optBoolean("isPlayable", true)) return null
         val owner = r.optJSONObject("ownerText") ?: r.optJSONObject("longBylineText")
             ?: r.optJSONObject("shortBylineText")
         val thumbs = r.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
@@ -63,6 +91,7 @@ object SearchParser {
             .map { text(r.optJSONObject(it)) }.firstOrNull { it.isNotBlank() }.orEmpty()
         val details = listOf(views, text(r.optJSONObject("publishedTimeText")))
             .filter { it.isNotBlank() }.joinToString(" · ")
+            .ifBlank { text(r.optJSONObject("videoInfo")).replace(" • ", " · ") }
         return Video(
             id = id,
             title = text(r.optJSONObject("title")),
@@ -133,13 +162,13 @@ object SearchParser {
         return (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() }
     }
 
-    private fun walk(node: Any?, out: MutableList<Pair<String, JSONObject>>) {
+    private fun walk(node: Any?, out: MutableList<Pair<String, JSONObject>>, keys: Set<String> = RENDERERS) {
         when (node) {
             is JSONObject -> node.keys().forEach { name ->
                 val child = node.opt(name)
-                if (name in RENDERERS && child is JSONObject) out.add(name to child) else walk(child, out)
+                if (name in keys && child is JSONObject) out.add(name to child) else walk(child, out, keys)
             }
-            is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i), out)
+            is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i), out, keys)
         }
     }
 

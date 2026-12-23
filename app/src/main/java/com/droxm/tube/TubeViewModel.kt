@@ -14,11 +14,13 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.droxm.tube.auth.AuthStore
 import com.droxm.tube.auth.Session
+import com.droxm.tube.data.AccountSync
 import com.droxm.tube.data.Channel
 import com.droxm.tube.data.Feed
 import com.droxm.tube.data.Feeds
 import com.droxm.tube.data.Library
 import com.droxm.tube.data.PlayLog
+import com.droxm.tube.data.Playlist
 import com.droxm.tube.data.SearchFilter
 import com.droxm.tube.data.StreamResolver
 import com.droxm.tube.data.Video
@@ -76,6 +78,9 @@ data class PlayerState(
     val current: Video? get() = queue.getOrNull(index)
 }
 
+/** Estado de la sincronización con la cuenta de YouTube. */
+data class SyncState(val running: Boolean = false, val last: Long = 0L)
+
 data class AccountState(
     val session: Session? = null,
     val verifying: Boolean = false,
@@ -101,6 +106,13 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         )
     )
     val settings: StateFlow<Settings> = _settings.asStateFlow()
+
+    private val _sync = MutableStateFlow(SyncState(last = prefs.getLong("lastSync", 0L)))
+    val sync: StateFlow<SyncState> = _sync.asStateFlow()
+
+    /** Si lo que se ve queda también en el historial de la cuenta. */
+    private val _syncHistory = MutableStateFlow(prefs.getBoolean("syncHistory", true))
+    val syncHistory: StateFlow<Boolean> = _syncHistory.asStateFlow()
 
     private val _account = MutableStateFlow(AccountState(auth.load()))
     val account: StateFlow<AccountState> = _account.asStateFlow()
@@ -170,6 +182,10 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { Downloads.events.collect { _message.value = it } }
         StreamResolver.session = _account.value.session
         _home.value.start()
+        // Al abrir la app con sesión, se pone al día en segundo plano (como mucho cada 15 minutos).
+        if (_account.value.session != null && System.currentTimeMillis() - _sync.value.last > 15 * 60_000L) {
+            syncNow(quiet = true)
+        }
         viewModelScope.launch {
             // Con cada cambio en los canales seguidos se rearma el feed, sin repetir pedidos seguidos.
             library.follows.collectLatest {
@@ -312,6 +328,7 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleFollow(channel: Channel) {
         val on = library.toggleFollow(channel)
         _message.value = if (on) "Seguís a ${channel.name}" else "Dejaste de seguir a ${channel.name}"
+        push("suscripción", { library.toggleFollow(channel) }) { YouTube.setSubscribed(channel.id, on, it) }
     }
 
     fun refreshSubs() {
@@ -365,12 +382,14 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         known[video.id] = video
         val saved = library.toggleLater(video)
         _message.value = if (saved) "Guardado en Ver más tarde" else "Quitado de Ver más tarde"
+        push("Ver más tarde", { library.toggleLater(video) }) { YouTube.editPlaylist("WL", video.id, saved, it) }
     }
 
     fun toggleLike(video: Video) {
         known[video.id] = video
         val liked = library.toggleLike(video)
         _message.value = if (liked) "Te gusta este video" else "Quitaste tu me gusta"
+        push("me gusta", { library.toggleLike(video) }) { YouTube.setLike(video.id, liked, it) }
     }
 
     fun askPlaylist(video: Video) {
@@ -385,20 +404,143 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleInPlaylist(id: String, video: Video) {
         known[video.id] = video
         val inside = library.toggleInPlaylist(id, video)
-        val name = library.playlists.value.firstOrNull { it.id == id }?.name.orEmpty()
-        _message.value = if (inside) "Agregado a $name" else "Quitado de $name"
+        val playlist = library.playlists.value.firstOrNull { it.id == id }
+        _message.value = if (inside) "Agregado a ${playlist?.name.orEmpty()}" else "Quitado de ${playlist?.name.orEmpty()}"
+        if (playlist?.remote == true) {
+            push("playlist", { library.toggleInPlaylist(id, video) }) { YouTube.editPlaylist(id, video.id, inside, it) }
+        }
     }
 
     fun createPlaylist(name: String, first: Video? = null) {
         val clean = name.trim()
         if (clean.isEmpty()) return
         first?.let { known[it.id] = it }
-        library.createPlaylist(clean, first)
-        _message.value = "Playlist «$clean» creada"
+        val active = session()
+        if (active == null) {
+            library.createPlaylist(clean, first)
+            _message.value = "Playlist «$clean» creada"
+            return
+        }
+        // Con sesión se crea en la cuenta (privada); si YouTube no la acepta queda solo en el equipo.
+        viewModelScope.launch {
+            try {
+                val id = YouTube.createPlaylist(clean, listOfNotNull(first?.id), active)
+                library.addPlaylist(Playlist(id, clean, listOfNotNull(first), remote = true))
+                _message.value = "Playlist «$clean» creada en YouTube"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                PlayLog.w("sync", "crear playlist: ${e.javaClass.simpleName}: ${e.message}")
+                library.createPlaylist(clean, first)
+                _message.value = "Playlist «$clean» creada solo en el equipo: YouTube no la aceptó"
+            }
+        }
     }
 
     fun deletePlaylist(id: String) {
+        val playlist = library.playlists.value.firstOrNull { it.id == id }
         library.deletePlaylist(id)
+        if (playlist?.remote == true) {
+            push("borrar playlist", { library.restorePlaylist(playlist) }) { YouTube.deletePlaylist(id, it) }
+        }
+    }
+
+    /** Sube a la cuenta las playlists que solo existen en el equipo (quedan privadas). */
+    fun uploadLocalPlaylists() {
+        val active = session()
+        if (active == null) {
+            _message.value = "Iniciá sesión para subir las playlists"
+            return
+        }
+        val locals = library.playlists.value.filter { !it.remote }
+        if (locals.isEmpty()) {
+            _message.value = "No hay playlists solo del equipo"
+            return
+        }
+        viewModelScope.launch {
+            var done = 0
+            for (local in locals) {
+                try {
+                    library.replacePlaylist(local.id, AccountSync.uploadPlaylist(active, local))
+                    done++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    PlayLog.w("sync", "subir playlist ${local.name}: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+            _message.value = if (done == locals.size) "Se subieron $done playlists a YouTube"
+            else "Se subieron $done de ${locals.size} playlists; mirá el registro"
+        }
+    }
+
+    // --------------------------------------------------- Sincronización con la cuenta
+
+    /** Manda un cambio a la cuenta; si no lo acepta, se deshace acá para no quedar distinto. */
+    private fun push(what: String, undo: () -> Unit, block: suspend (Session) -> Unit) {
+        val active = session() ?: return
+        viewModelScope.launch {
+            try {
+                block(active)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                PlayLog.w("sync", "$what: ${e.javaClass.simpleName}: ${e.message}")
+                undo()
+                _message.value = "YouTube no aceptó el cambio ($what): se deshizo"
+            }
+        }
+    }
+
+    /** Lee de la cuenta Me gusta, Ver más tarde, playlists, historial y suscripciones. */
+    fun syncNow(quiet: Boolean = false) {
+        val active = session()
+        if (active == null) {
+            if (!quiet) _message.value = "Iniciá sesión para sincronizar con YouTube"
+            return
+        }
+        if (_sync.value.running) return
+        _sync.update { it.copy(running = true) }
+        viewModelScope.launch {
+            try {
+                val first = _sync.value.last == 0L
+                val pulled = AccountSync.pull(active, _syncHistory.value, library.playlists.value)
+                // Primera vez: lo que solo estaba acá se sube antes de mezclar, para no perderlo.
+                val extraLikes = if (first && pulled.likes != null) library.onlyLocal(library.likes.value, pulled.likes) else emptyList()
+                val extraLater = if (first && pulled.later != null) library.onlyLocal(library.later.value, pulled.later) else emptyList()
+                library.applySync(pulled, keepLocal = first)
+                val uploaded = if (extraLikes.isNotEmpty() || extraLater.isNotEmpty()) {
+                    AccountSync.pushLocalExtras(active, extraLikes, extraLater)
+                } else 0
+                val now = System.currentTimeMillis()
+                // Si algo falló no se marca como hecha, para reintentar la mezcla inicial.
+                if (pulled.failed.isEmpty()) {
+                    prefs.edit().putLong("lastSync", now).apply()
+                    _sync.value = SyncState(false, now)
+                } else {
+                    _sync.update { it.copy(running = false) }
+                }
+                val note = when {
+                    pulled.failed.isNotEmpty() -> "Sincronizado con fallos en: ${pulled.failed.joinToString()}"
+                    uploaded > 0 -> "Sincronizado con YouTube; se subieron $uploaded del equipo"
+                    !quiet -> "Sincronizado con YouTube"
+                    else -> null
+                }
+                if (note != null) _message.value = note
+            } catch (e: CancellationException) {
+                _sync.update { it.copy(running = false) }
+                throw e
+            } catch (e: Exception) {
+                PlayLog.w("sync", "${e.javaClass.simpleName}: ${e.message}")
+                _sync.update { it.copy(running = false) }
+                if (!quiet) _message.value = "No se pudo sincronizar con YouTube"
+            }
+        }
+    }
+
+    fun setSyncHistory(value: Boolean) {
+        _syncHistory.value = value
+        prefs.edit().putBoolean("syncHistory", value).apply()
     }
 
     fun clearMessage() {
@@ -442,6 +584,18 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
     /** Cambió el video en reproducción: va al historial y se piden los relacionados. */
     private fun onCurrent(id: String) {
         known[id]?.let(library::addHistory)
+        val active = session()
+        if (active != null && _syncHistory.value) {
+            viewModelScope.launch {
+                try {
+                    YouTube.markWatched(id, active)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    PlayLog.w("sync", "historial $id: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }
         _related.value = Feed(
             viewModelScope,
             first = { YouTube.related(id, session()).let { p -> p.copy(videos = p.videos.filter { it.id != id }) } },
@@ -724,6 +878,9 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
                 StreamResolver.forget()
                 _account.value = AccountState(named)
                 resetHome()
+                _sync.value = SyncState()
+                prefs.edit().remove("lastSync").apply()
+                syncNow()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -737,6 +894,9 @@ class TubeViewModel(app: Application) : AndroidViewModel(app) {
         StreamResolver.session = null
         StreamResolver.forget()
         _account.value = AccountState()
+        library.dropRemotePlaylists()
+        _sync.value = SyncState()
+        prefs.edit().remove("lastSync").apply()
         resetHome()
     }
 
